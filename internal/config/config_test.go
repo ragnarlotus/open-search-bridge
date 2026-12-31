@@ -112,6 +112,7 @@ func TestLoadRejectsInvalidConfiguration(t *testing.T) {
 		{"unknown order", "[balancer]\norder = [\"unknown\"]", bridgeSecret, "unknown provider"},
 		{"enabled missing from order", "[balancer]\norder = []\n[providers.tavily]\nenabled = true\nmonthly_limit = 100", bridgeSecret, "enabled provider"},
 		{"missing provider key", "[providers.tavily]\nenabled = true\nmonthly_limit = 100", bridgeSecret, "secrets.providers.tavily.api_key"},
+		{"invalid provider key", "[providers.tavily]\nenabled = true\nmonthly_limit = 100", bridgeSecret+"\n[providers.tavily]\napi_key = \"secret-marker invalid\"", "secrets.providers.tavily.api_key"},
 		{"missing bridge key", "", "[server]\napi_key = \"\"", "secrets.server.api_key"},
 		{"bridge key with whitespace", "", "[server]\napi_key = \"has whitespace\"", "secrets.server.api_key"},
 		{"unknown secret setting", "", bridgeSecret+"\n[providers.tavily]\napi_keey = \"secret-marker\"", "unknown keys"},
@@ -142,5 +143,24 @@ func TestLoadRequiresDefaultsAndSecrets(t *testing.T) {
 	_, _, err = Load(filepath.Join("..", "..", "config.default.toml"), missingPath, missingPath)
 	if err == nil || !strings.Contains(err.Error(), "read secrets") {
 		t.Fatalf("expected missing secrets error, got %v", err)
+	}
+}
+
+func TestLoadAllowsExplicitEmptyCredentialForAdaptersToValidate(t *testing.T) {
+	cfg, credentials, err := loadTestConfig(t, `[providers.firecrawl]
+enabled = true
+monthly_limit = 50
+`, bridgeSecret+`
+[providers.firecrawl]
+api_key = ""
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Providers["firecrawl"].Enabled {
+		t.Fatal("configured provider was not enabled")
+	}
+	if credential, ok := credentials.Providers["firecrawl"]; !ok || credential.APIKey != "" {
+		t.Fatal("explicit empty credential was not retained")
 	}
 }
