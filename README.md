@@ -4,7 +4,7 @@ Lightweight, self-hosted web search API aggregator with configurable load balanc
 
 Open Search Bridge is designed to work with Open WebUI and other HTTP clients without requiring changes to the client. It delegates web searches to existing search APIs; it is not a search engine, a scraper, or a web content loader.
 
-**Status:** Initial development. The interface and design described below are planned; no executable or installation instructions are available yet.
+**Status:** Initial development. The Go module, shared provider contract and its JSON format tests are in place. The service, provider adapters and installation instructions are not available yet.
 
 ## Planned features
 
@@ -83,7 +83,7 @@ The service uses Go, its standard HTTP library and SQLite. Provider adapters are
 
 Automated tests will cover the HTTP contract, balancing, quotas, configuration and failover using simulated providers and local databases. API calls to real providers are reserved for deliberate integration tests.
 
-GitHub Actions runs tests, static analysis and compilation on pull requests to `main`. These checks are informational and are not required status checks for merging. Changes must still go through a pull request.
+Development and CI initially use Go 1.27.5. GitHub Actions runs tests, static analysis and compilation with CGO disabled on pull requests to `main`. These checks are informational and are not required status checks for merging. Changes must still go through a pull request.
 
 See [AGENTS.md](AGENTS.md) for development conventions.
 
