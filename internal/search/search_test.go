@@ -1,10 +1,13 @@
 package search
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -313,5 +316,24 @@ func TestQuotaPeriod(t *testing.T) {
 		if got := quotaPeriod(now, tt.resetDay); got != tt.want {
 			t.Errorf("quotaPeriod(%s, %d) = %s; want %s", tt.now, tt.resetDay, got, tt.want)
 		}
+	}
+}
+
+func TestSearchLogsHTTPStatusWithoutRawError(t *testing.T) {
+	s := makeSearchService(t, searchTestConfig(), map[string]providers.Provider{
+		"a": providerFunc(func(context.Context, string, int) ([]providers.Result, error) {
+			return nil, fmt.Errorf("sensitive-error-marker: %w", &providers.HTTPStatusError{StatusCode: 432})
+		}),
+		"b": simulatedProvider{name: "b"},
+	})
+	var logs bytes.Buffer
+	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
+
+	expectSearch(t, s, "b")
+	if !strings.Contains(logs.String(), "http_status=432") {
+		t.Errorf("expected upstream status in logs: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), "sensitive-error-marker") {
+		t.Error("logs contain raw provider error")
 	}
 }

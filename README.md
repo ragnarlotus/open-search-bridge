@@ -4,7 +4,7 @@ Lightweight, self-hosted web search API aggregator with configurable load balanc
 
 Open Search Bridge is designed to work with Open WebUI and other HTTP clients without requiring changes to the client. It delegates web searches to existing search APIs; it is not a search engine, a scraper, or a web content loader.
 
-**Status:** Initial development. The Go module, shared provider contract, configuration loader, SQLite quota storage, provider selection strategies, search coordination with failover and focused tests are in place. The HTTP service, provider adapters and installation instructions are not available yet.
+**Status:** Initial development. The Go module, shared provider contract, configuration loader, SQLite quota storage, provider selection strategies, search coordination with failover, the Tavily adapter and focused tests are in place. The HTTP service, Firecrawl adapter and installation instructions are not available yet.
 
 ## Planned features
 
@@ -60,7 +60,13 @@ The bridge selects one eligible provider per search. A provider must be enabled,
 
 Ordering is explicit, and weights are independent of monthly limits. The default weight is 1. The balancer retains selection state across requests, excludes unavailable providers and uses configured order to resolve weighted ties. Smooth weighted scores restart when the eligible set changes so unavailable providers do not accumulate selection credit.
 
-The SQLite storage records usage per provider and period across restarts. Each new period starts with zero recorded usage without a scheduled reset job; previous periods remain available for diagnostics. The storage supports atomic quota reservations that cannot exceed the configured limit under concurrent requests. Each admitted provider attempt reserves one local request before invoking the adapter, including failed attempts, timeouts and cancellations after reservation. These are local request counts, not a conversion to provider credits. Each provider has a configurable monthly reset day (1–31, default 1) at midnight UTC; shorter months use their last day. Provider errors trigger failover and count toward temporary blocking. A successful response resets the failure streak. Client cancellation stops failover without penalizing the provider. Provider-specific error classification will be verified when implementing the adapters.
+The SQLite storage records usage per provider and period across restarts. Each new period starts with zero recorded usage without a scheduled reset job; previous periods remain available for diagnostics. The storage supports atomic quota reservations that cannot exceed the configured limit under concurrent requests. Each admitted provider attempt reserves one local request before invoking the adapter, including failed attempts, timeouts and cancellations after reservation. These are local request counts, not a conversion to provider credits. Each provider has a configurable monthly reset day (1–31, default 1) at midnight UTC; shorter months use their last day. Provider errors trigger failover and count toward temporary blocking. A successful response resets the failure streak. Client cancellation stops failover without penalizing the provider. The existing failure policy is shared by adapters; their API-specific error details are handled individually.
+
+### Tavily
+
+The adapter uses the [Tavily Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search) with `search_depth = basic`, which costs one API credit per search. Automatic parameter selection, generated answers, raw content and images are disabled. The API supports at most 20 results per call; larger requested counts are capped without issuing extra requests. Set the local monthly request limit according to the credits available for this deployment. Other use of the same Tavily account is not tracked by the bridge.
+
+The adapter maps URLs, titles and content snippets to the common result format. It preserves relevance order, skips unusable URLs and treats a nonempty response with no usable URLs as an error. Empty result arrays are successful. HTTP errors, malformed responses and transport failures trigger the existing failover policy. Upstream HTTP status codes are logged without raw response bodies or credentials. Tavily-specific search options beyond basic search are not currently exposed.
 
 ## Configuration
 
