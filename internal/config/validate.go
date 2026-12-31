@@ -28,6 +28,10 @@ func (c Config) validate(secrets Secrets) error {
 		return fmt.Errorf("balancer.cooldown_seconds: must be a positive supported duration")
 	}
 
+	if c.Balancer.ProviderTimeoutSeconds <= 0 || c.Balancer.ProviderTimeoutSeconds > math.MaxInt64/int64(time.Second) {
+		return fmt.Errorf("balancer.provider_timeout_seconds: must be a positive supported duration")
+	}
+
 	if strings.TrimSpace(c.Database.Path) == "" {
 		return fmt.Errorf("database.path: required")
 	}
@@ -63,6 +67,9 @@ func (c Config) validate(secrets Secrets) error {
 		}
 		if provider.MonthlyLimit < 0 || (provider.Enabled && provider.MonthlyLimit == 0) {
 			return fmt.Errorf("providers.%s.monthly_limit: must be nonnegative and positive when enabled", name)
+		}
+		if provider.MonthlyResetDay < 1 || provider.MonthlyResetDay > 31 {
+			return fmt.Errorf("providers.%s.monthly_reset_day: must be between 1 and 31", name)
 		}
 		if !provider.Enabled {
 			continue

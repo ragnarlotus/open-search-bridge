@@ -1,0 +1,317 @@
+package search
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ragnarlotus/open-search-bridge/internal/config"
+	"github.com/ragnarlotus/open-search-bridge/internal/storage"
+	"github.com/ragnarlotus/open-search-bridge/providers"
+)
+
+type providerFunc func(context.Context, string, int) ([]providers.Result, error)
+
+func (f providerFunc) Search(ctx context.Context, query string, count int) ([]providers.Result, error) {
+	return f(ctx, query, count)
+}
+
+func searchTestConfig() config.Config {
+	return config.Config{
+		Balancer: config.BalancerConfig{
+			Strategy:               "priority",
+			Order:                  []string{"a", "b"},
+			FailureThreshold:       2,
+			CooldownSeconds:        60,
+			ProviderTimeoutSeconds: 30,
+		},
+		Providers: map[string]config.ProviderConfig{
+			"a": {Enabled: true, Weight: 1, MonthlyLimit: 10, MonthlyResetDay: 1},
+			"b": {Enabled: true, Weight: 1, MonthlyLimit: 10, MonthlyResetDay: 1},
+		},
+	}
+}
+
+func makeSearchService(t *testing.T, cfg config.Config, registered map[string]providers.Provider) *Service {
+	t.Helper()
+	store, err := storage.Open(context.Background(), t.TempDir(), "quota.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	s, err := New(cfg, registered, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.now = func() time.Time {
+		return time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	}
+	return s
+}
+
+func expectSearch(t *testing.T, s *Service, name string) {
+	t.Helper()
+	results, err := s.Search(context.Background(), "query", 1)
+	if err != nil || len(results) != 1 || results[0].Link != "https://example.com/"+name {
+		t.Fatalf("expected result from %s; got %v, %v", name, results, err)
+	}
+}
+
+func expectUsage(t *testing.T, s *Service, name, period string, want int64) {
+	t.Helper()
+	used, err := s.store.Usage(context.Background(), name, period)
+	if err != nil || used != want {
+		t.Fatalf("usage %s/%s: got %d, %v; want %d", name, period, used, err, want)
+	}
+}
+
+func TestSearchExhaustionAndMonthlyRenewal(t *testing.T) {
+	cfg := searchTestConfig()
+	for name, settings := range cfg.Providers {
+		settings.MonthlyLimit = 1
+		settings.MonthlyResetDay = 15
+		cfg.Providers[name] = settings
+	}
+	s := makeSearchService(t, cfg, map[string]providers.Provider{
+		"a": simulatedProvider{name: "a"},
+		"b": simulatedProvider{name: "b"},
+	})
+	now := time.Date(2026, 12, 14, 23, 59, 59, 0, time.UTC)
+	s.now = func() time.Time { return now }
+
+	expectSearch(t, s, "a")
+	expectSearch(t, s, "b")
+	if _, err := s.Search(context.Background(), "query", 1); !errors.Is(err, ErrNoProviderAvailable) {
+		t.Fatalf("expected quota exhaustion; got %v", err)
+	}
+	expectUsage(t, s, "a", "2026-11", 1)
+	expectUsage(t, s, "b", "2026-11", 1)
+
+	now = now.Add(time.Second)
+	expectSearch(t, s, "a")
+	expectUsage(t, s, "a", "2026-12", 1)
+	expectUsage(t, s, "b", "2026-12", 0)
+	expectUsage(t, s, "a", "2026-11", 1)
+}
+
+func TestSearchFailoverAndSuccessfulEmptyResult(t *testing.T) {
+	var calls []string
+	s := makeSearchService(t, searchTestConfig(), map[string]providers.Provider{
+		"a": providerFunc(func(context.Context, string, int) ([]providers.Result, error) {
+			calls = append(calls, "a")
+			return nil, errors.New("simulated failure")
+		}),
+		"b": providerFunc(func(_ context.Context, query string, count int) ([]providers.Result, error) {
+			calls = append(calls, "b")
+			if query != "query" || count != 3 {
+				t.Fatalf("unexpected provider request: %q, %d", query, count)
+			}
+			return nil, nil
+		}),
+	})
+	results, err := s.Search(context.Background(), "query", 3)
+	if err != nil || results == nil || len(results) != 0 {
+		t.Fatalf("expected non-nil empty success; got %v, %v", results, err)
+	}
+	if len(calls) != 2 || calls[0] != "a" || calls[1] != "b" {
+		t.Fatalf("unexpected failover sequence: %v", calls)
+	}
+	expectUsage(t, s, "a", "2026-12", 1)
+	expectUsage(t, s, "b", "2026-12", 1)
+}
+
+func TestSearchAllAttemptsFailOnlyOnce(t *testing.T) {
+	fail := providerFunc(func(context.Context, string, int) ([]providers.Result, error) {
+		return nil, errors.New("simulated failure")
+	})
+	s := makeSearchService(t, searchTestConfig(), map[string]providers.Provider{"a": fail, "b": fail})
+	if _, err := s.Search(context.Background(), "query", 1); !errors.Is(err, ErrSearchFailed) {
+		t.Fatalf("expected search failure; got %v", err)
+	}
+	expectUsage(t, s, "a", "2026-12", 1)
+	expectUsage(t, s, "b", "2026-12", 1)
+}
+
+func TestSearchCooldownAndRecovery(t *testing.T) {
+	failing := true
+	calls := 0
+	s := makeSearchService(t, searchTestConfig(), map[string]providers.Provider{
+		"a": providerFunc(func(ctx context.Context, query string, count int) ([]providers.Result, error) {
+			calls++
+			if failing {
+				return nil, errors.New("simulated failure")
+			}
+			return simulatedProvider{name: "a"}.Search(ctx, query, count)
+		}),
+		"b": simulatedProvider{name: "b"},
+	})
+	now := s.now()
+	s.now = func() time.Time { return now }
+
+	expectSearch(t, s, "b")
+	failing = false
+	expectSearch(t, s, "a") // Success resets the consecutive-failure streak.
+	failing = true
+	expectSearch(t, s, "b")
+	expectSearch(t, s, "b") // Second consecutive failure starts cooldown.
+	expectSearch(t, s, "b")
+	if calls != 4 {
+		t.Fatalf("blocked provider was invoked: calls=%d", calls)
+	}
+	now = now.Add(59 * time.Second)
+	expectSearch(t, s, "b")
+	if calls != 4 {
+		t.Fatal("provider returned before cooldown expired")
+	}
+	now = now.Add(time.Second)
+	failing = false
+	expectSearch(t, s, "a")
+	expectUsage(t, s, "a", "2026-12", 5)
+}
+
+func TestHealthIgnoresOutcomesFromBeforeLatestBlock(t *testing.T) {
+	cfg := searchTestConfig()
+	cfg.Balancer.FailureThreshold = 1
+	s := makeSearchService(t, cfg, map[string]providers.Provider{
+		"a": simulatedProvider{name: "a"},
+		"b": simulatedProvider{name: "b"},
+	})
+	now := s.now()
+	s.now = func() time.Time { return now }
+	generation, _ := s.admit("a", now)
+	s.recordOutcome("a", generation, false)
+	now = now.Add(60 * time.Second)
+	current, available := s.admit("a", now)
+	if !available || current == generation {
+		t.Fatal("expected a new generation after cooldown")
+	}
+	s.recordOutcome("a", generation, false)
+	if _, available := s.admit("a", now); !available {
+		t.Fatal("stale failure blocked a recovered provider")
+	}
+}
+
+func TestSearchCancellationAndInvalidInput(t *testing.T) {
+	cfg := searchTestConfig()
+	cfg.Balancer.FailureThreshold = 1
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	s := makeSearchService(t, cfg, map[string]providers.Provider{
+		"a": providerFunc(func(context.Context, string, int) ([]providers.Result, error) {
+			cancel()
+			return nil, context.Canceled
+		}),
+		"b": simulatedProvider{name: "b"},
+	})
+	if _, err := s.Search(ctx, " ", 1); !errors.Is(err, ErrInvalidSearch) {
+		t.Fatalf("expected invalid search; got %v", err)
+	}
+	if _, err := s.Search(ctx, "query", 0); !errors.Is(err, ErrInvalidSearch) {
+		t.Fatalf("expected invalid count; got %v", err)
+	}
+	expectUsage(t, s, "a", "2026-12", 0)
+	if _, err := s.Search(ctx, "query", 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation; got %v", err)
+	}
+	if _, err := s.Search(ctx, "query", 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected pre-cancelled search; got %v", err)
+	}
+	expectUsage(t, s, "a", "2026-12", 1)
+	expectUsage(t, s, "b", "2026-12", 0)
+	if _, available := s.admit("a", s.now()); !available {
+		t.Fatal("client cancellation blocked a provider")
+	}
+}
+
+func TestSearchTimeoutTriggersFailover(t *testing.T) {
+	cfg := searchTestConfig()
+	cfg.Balancer.FailureThreshold = 1
+	s := makeSearchService(t, cfg, map[string]providers.Provider{
+		"a": providerFunc(func(ctx context.Context, _ string, _ int) ([]providers.Result, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}),
+		"b": simulatedProvider{name: "b"},
+	})
+	s.timeout = 20 * time.Millisecond
+	expectSearch(t, s, "b")
+	expectUsage(t, s, "a", "2026-12", 1)
+	expectUsage(t, s, "b", "2026-12", 1)
+	if _, available := s.admit("a", s.now()); available {
+		t.Fatal("timed-out provider was not blocked")
+	}
+}
+
+func TestConcurrentSearchesNeverExceedQuota(t *testing.T) {
+	cfg := searchTestConfig()
+	cfg.Providers["a"] = config.ProviderConfig{Enabled: true, Weight: 1, MonthlyLimit: 4, MonthlyResetDay: 1}
+	cfg.Providers["b"] = config.ProviderConfig{Enabled: false, Weight: 1, MonthlyResetDay: 1}
+	var calls atomic.Int64
+	s := makeSearchService(t, cfg, map[string]providers.Provider{
+		"a": providerFunc(func(ctx context.Context, query string, count int) ([]providers.Result, error) {
+			calls.Add(1)
+			return simulatedProvider{name: "a"}.Search(ctx, query, count)
+		}),
+	})
+	const workers = 16
+	start := make(chan struct{})
+	outcomes := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			<-start
+			_, err := s.Search(context.Background(), "query", 1)
+			outcomes <- err
+		}()
+	}
+	close(start)
+	successes := 0
+	for i := 0; i < workers; i++ {
+		err := <-outcomes
+		if err == nil {
+			successes++
+		} else if !errors.Is(err, ErrNoProviderAvailable) {
+			t.Errorf("unexpected concurrent search error: %v", err)
+		}
+	}
+	if successes != 4 || calls.Load() != 4 {
+		t.Fatalf("successes=%d, invocations=%d; want 4 each", successes, calls.Load())
+	}
+	expectUsage(t, s, "a", "2026-12", 4)
+}
+
+func TestQuotaPeriod(t *testing.T) {
+	tests := []struct {
+		now      string
+		resetDay int
+		want     string
+	}{
+		{"2027-01-01T00:00:00Z", 1, "2027-01"},
+		{"2027-01-01T00:01:00+01:00", 1, "2026-12"},
+		{"2027-01-14T23:59:59Z", 15, "2026-12"},
+		{"2027-01-15T00:00:00Z", 15, "2027-01"},
+		{"2027-02-27T23:59:59Z", 31, "2027-01"},
+		{"2027-02-28T00:00:00Z", 31, "2027-02"},
+		{"2028-02-28T23:59:59Z", 31, "2028-01"},
+		{"2028-02-29T00:00:00Z", 31, "2028-02"},
+		{"2028-03-30T23:59:59Z", 31, "2028-02"},
+		{"2028-03-31T00:00:00Z", 31, "2028-03"},
+	}
+	for _, tt := range tests {
+		now, err := time.Parse(time.RFC3339, tt.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := quotaPeriod(now, tt.resetDay); got != tt.want {
+			t.Errorf("quotaPeriod(%s, %d) = %s; want %s", tt.now, tt.resetDay, got, tt.want)
+		}
+	}
+}

@@ -25,10 +25,11 @@ type ServerConfig struct {
 }
 
 type BalancerConfig struct {
-	Strategy         string   `toml:"strategy"`
-	Order            []string `toml:"order"`
-	FailureThreshold int64    `toml:"failure_threshold"`
-	CooldownSeconds  int64    `toml:"cooldown_seconds"`
+	Strategy               string   `toml:"strategy"`
+	Order                  []string `toml:"order"`
+	FailureThreshold       int64    `toml:"failure_threshold"`
+	CooldownSeconds        int64    `toml:"cooldown_seconds"`
+	ProviderTimeoutSeconds int64    `toml:"provider_timeout_seconds"`
 }
 
 type DatabaseConfig struct {
@@ -40,9 +41,10 @@ type LoggingConfig struct {
 }
 
 type ProviderConfig struct {
-	Enabled      bool  `toml:"enabled"`
-	Weight       int64 `toml:"weight"`
-	MonthlyLimit int64 `toml:"monthly_limit"`
+	Enabled         bool  `toml:"enabled"`
+	Weight          int64 `toml:"weight"`
+	MonthlyLimit    int64 `toml:"monthly_limit"`
+	MonthlyResetDay int   `toml:"monthly_reset_day"`
 }
 
 type Secrets struct {
