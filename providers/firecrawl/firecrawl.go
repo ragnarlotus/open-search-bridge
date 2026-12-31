@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -82,10 +83,10 @@ type searchResult struct {
 // ValidateSearch checks locally whether the adapter can handle a request.
 func (c *Client) ValidateSearch(query string, count int) error {
 	if strings.TrimSpace(query) == "" || count <= 0 {
-		return errors.New("firecrawl: query must not be blank and count must be positive")
+		return fmt.Errorf("firecrawl: %w", providers.ErrInvalidRequest)
 	}
 	if utf8.RuneCountInString(query) > maxQueryLength {
-		return errors.New("firecrawl: query exceeds the maximum length")
+		return fmt.Errorf("firecrawl: %w", providers.ErrQueryTooLong)
 	}
 	return nil
 }
@@ -106,12 +107,12 @@ func (c *Client) Search(ctx context.Context, query string, count int) ([]provide
 		Lane:    "instant",
 	})
 	if err != nil {
-		return nil, errors.New("firecrawl: failed to encode search request")
+		return nil, fmt.Errorf("firecrawl: %w", providers.ErrEncodeRequest)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return nil, errors.New("firecrawl: failed to construct search request")
+		return nil, fmt.Errorf("firecrawl: %w", providers.ErrConstructRequest)
 	}
 	if c.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
@@ -124,7 +125,7 @@ func (c *Client) Search(ctx context.Context, query string, count int) ([]provide
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("firecrawl: search request failed")
+		return nil, fmt.Errorf("firecrawl: %w", providers.ErrTransport)
 	}
 	defer resp.Body.Close()
 
@@ -137,15 +138,15 @@ func (c *Client) Search(ctx context.Context, query string, count int) ([]provide
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("firecrawl: failed to read search response")
+		return nil, fmt.Errorf("firecrawl: %w", providers.ErrResponseRead)
 	}
 	if len(body) > maxResponseBytes {
-		return nil, errors.New("firecrawl: search response exceeds size limit")
+		return nil, fmt.Errorf("firecrawl: %w", providers.ErrResponseTooLarge)
 	}
 
 	var response searchResponse
 	if err := json.Unmarshal(body, &response); err != nil || !response.Success || response.Data.Web == nil {
-		return nil, errors.New("firecrawl: invalid search response")
+		return nil, fmt.Errorf("firecrawl: %w", providers.ErrInvalidResponse)
 	}
 
 	results := make([]providers.Result, 0, min(len(response.Data.Web), limit))
@@ -164,7 +165,7 @@ func (c *Client) Search(ctx context.Context, query string, count int) ([]provide
 		}
 	}
 	if len(response.Data.Web) > 0 && len(results) == 0 {
-		return nil, errors.New("firecrawl: search response contains no valid result URLs")
+		return nil, fmt.Errorf("firecrawl: %w", providers.ErrInvalidResultURLs)
 	}
 	return results, nil
 }

@@ -1,7 +1,10 @@
 package providers
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -42,5 +45,31 @@ func TestResultJSON(t *testing.T) {
 				t.Errorf("JSON = %s; want %s", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestErrorCategory(t *testing.T) {
+	tests := []struct {
+		err  error
+		want string
+	}{
+		{context.DeadlineExceeded, "timeout"},
+		{context.Canceled, "cancelled"},
+		{&HTTPStatusError{StatusCode: 429}, "http-status"},
+		{ErrInvalidRequest, "invalid-request"},
+		{ErrQueryTooLong, "query-too-long"},
+		{ErrEncodeRequest, "request-build"},
+		{ErrConstructRequest, "request-build"},
+		{ErrTransport, "transport"},
+		{ErrResponseRead, "response-read"},
+		{ErrResponseTooLarge, "response-too-large"},
+		{ErrInvalidResponse, "invalid-response"},
+		{ErrInvalidResultURLs, "invalid-result-urls"},
+		{errors.New("private upstream error"), "unknown"},
+	}
+	for _, tt := range tests {
+		if got := ErrorCategory(fmt.Errorf("private-marker: %w", tt.err)); got != tt.want {
+			t.Errorf("error category = %q; want %q", got, tt.want)
+		}
 	}
 }

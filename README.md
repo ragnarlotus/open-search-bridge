@@ -34,7 +34,7 @@ Set a bridge API key and enable the desired providers using `config.toml` and `s
 
 `--config-dir` selects the directory containing the three TOML files and defaults to the current working directory. Relative database paths resolve against that directory. The process validates configuration and enabled adapters and initializes SQLite before accepting requests. If no providers are enabled, it starts with a warning and searches return HTTP 503. Check the command's options using `--help`.
 
-Logs use structured text on standard error, suitable for the systemd journal. The service listens on `127.0.0.1:8080` by default, using HTTP. Bind to a wider network only where needed; use a trusted network or TLS termination to protect the Bearer token in transit. SIGINT and SIGTERM initiate graceful shutdown, with up to 30 seconds for active requests to finish.
+Logs use structured text on standard error, suitable for the systemd journal. See [diagnostic logging](#diagnostic-logging) for levels and recorded fields. The service listens on `127.0.0.1:8080` by default, using HTTP. Bind to a wider network only where needed; use a trusted network or TLS termination to protect the Bearer token in transit. SIGINT and SIGTERM initiate graceful shutdown, with up to 30 seconds for active requests to finish.
 
 ## Native installation
 
@@ -183,6 +183,21 @@ api_key = "YOUR_API_KEY"
 These monthly limits are illustrative local request budgets, not provider plan limits. The instance name is the persistent quota identity: renaming it creates a separate local counter. Distinct instances may still share an upstream account or IP-based limit; configure their combined local budgets accordingly because the bridge does not detect or consolidate shared upstream quotas. Authentication and the adapter's own supported request restrictions apply independently to each configured instance.
 
 Copy `secrets.example.toml` to `secrets.toml`, set the bridge API key and the credentials for each enabled provider (Tavily requires a nonempty key; Firecrawl also accepts an empty key for keyless mode), and restrict file access to the service account (for example, mode `0600` on Linux). Real credentials must never be committed or logged. The default failure threshold is three consecutive failures, with a 60-second cooldown and a 30-second timeout per provider attempt; the default bind address is `127.0.0.1:8080`. These settings are configurable. The database path is a persistent filesystem path; relative paths resolve against the directory containing `config.default.toml`. SQLite creates new database files with owner-only permissions and rejects existing database directories writable by group or others.
+
+## Diagnostic logging
+
+Set `logging.level` in `config.toml` to control the minimum severity (default `INFO`):
+
+| Level | Diagnostic information |
+| --- | --- |
+| `DEBUG` | Search start and end, request compatibility, cooldown and quota exclusions, quota reservations, provider attempts and cancellations. |
+| `INFO` | Successful searches with attempt number, result count and elapsed milliseconds; reaching a monthly request limit; expiration of a cooldown. |
+| `WARN` | Failed provider attempts with a safe error category and upstream HTTP status when available; temporary blocking after consecutive failures. |
+| `ERROR` | Internal failures, including failed quota storage operations (operation, instance, period and numeric SQLite result code when available), and unsuccessful HTTP responses with a server-error status. |
+
+A process-local `search_id` correlates the coordinator's diagnostic records for concurrent searches and their sequential attempts. IDs restart when the service restarts. Cooldown expiry is logged when first observed during a search. It means an instance is eligible for another attempt, not that an upstream health probe succeeded. Exhausted quotas and excluded providers are reported at DEBUG on subsequent requests; reaching the limit during reservation is reported at INFO.
+
+Adapter error categories distinguish request construction, transport, timeout, HTTP status, response reads, response size, malformed responses and unusable results. Unknown errors are recorded as `unknown`, never as raw exception text. The bridge does not log query strings, result content, authentication headers, API keys, raw provider responses or raw quota storage error messages. HTTP error codes and provider selection behavior are unchanged.
 
 ## Architecture
 

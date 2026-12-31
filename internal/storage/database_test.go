@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,5 +102,19 @@ func TestOpenRejectsInMemoryPath(t *testing.T) {
 	if store, err := Open(context.Background(), t.TempDir(), ":memory:"); err == nil {
 		_ = store.Close()
 		t.Fatal("expected an error for an in-memory database")
+	}
+}
+
+func TestSQLiteErrorCode(t *testing.T) {
+	store := openTestStore(t, t.TempDir(), "quota.db")
+	_, err := store.db.ExecContext(context.Background(), "SELECT * FROM nonexistent_test_table")
+	if err == nil {
+		t.Fatal("expected SQLite error")
+	}
+	if code, ok := SQLiteErrorCode(fmt.Errorf("wrapped private detail: %w", err)); !ok || code != 1 {
+		t.Fatalf("expected SQLITE_ERROR code 1; got %d, %v", code, ok)
+	}
+	if _, ok := SQLiteErrorCode(context.Canceled); ok {
+		t.Fatal("a context error must not be reported as a SQLite result code")
 	}
 }
