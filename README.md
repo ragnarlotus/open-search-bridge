@@ -4,7 +4,7 @@ Lightweight, self-hosted web search API aggregator with configurable load balanc
 
 Open Search Bridge is designed to work with Open WebUI and other HTTP clients without requiring changes to the client. It delegates web searches to existing search APIs; it is not a search engine, a scraper, or a web content loader.
 
-**Status:** Initial development. The Go module, shared provider contract, configuration loader, SQLite quota storage and focused tests are in place. The service, provider adapters and installation instructions are not available yet.
+**Status:** Initial development. The Go module, shared provider contract, configuration loader, SQLite quota storage, provider selection strategies and focused tests are in place. The service, provider adapters and installation instructions are not available yet.
 
 ## Planned features
 
@@ -58,7 +58,7 @@ The bridge selects one eligible provider per search. A provider must be enabled,
 | `round-robin` | Cycle through eligible providers in the configured order (default). |
 | `smooth-weighted-round-robin` | Distribute requests smoothly according to configured weights. |
 
-Ordering is explicit, and weights are independent of monthly limits. The default weight is 1.
+Ordering is explicit, and weights are independent of monthly limits. The default weight is 1. The balancer retains selection state across requests, excludes unavailable providers and uses configured order to resolve weighted ties. Smooth weighted scores restart when the eligible set changes so unavailable providers do not accumulate selection credit. Integration with quota reservations and failover is still pending.
 
 The SQLite storage records usage per provider and period across restarts. Each new period starts with zero recorded usage without a scheduled reset job; previous periods remain available for diagnostics. The storage supports atomic quota reservations that cannot exceed the configured limit under concurrent requests. Exact provider-specific accounting and error classification will be established during development against the relevant API documentation.
 
