@@ -105,7 +105,7 @@ The search core uses the explicitly configured provider order and one of three s
 - `round-robin`: select eligible providers cyclically in the configured order (default).
 - `smooth-weighted-round-robin`: distribute selections smoothly by configured weights.
 
-Weights default to 1 and are independent of monthly limits. Selection excludes disabled, quota-exhausted and temporarily blocked providers. The search core applies sequential failover, with at most one attempt per provider per incoming search. A successful empty result is a valid response and stops failover.
+Weights default to 1 and are independent of monthly limits. The implemented balancer snapshots the ordered, enabled provider registrations and owns selection state behind a mutex. The search coordinator will supply an eligibility snapshot; the balancer performs no database or network I/O and returns a selected adapter and its configuration. Round robin preserves its cursor when providers are unavailable; smooth weighted round robin resets its accumulated scores when the eligible set changes and breaks equal-score ties in configured order. Combined enabled weights for the weighted strategy must not exceed 2,147,483,647 to keep arithmetic bounded. Selection excludes disabled, quota-exhausted and temporarily blocked providers. The search core applies sequential failover, with at most one attempt per provider per incoming search. A successful empty result is a valid response and stops failover.
 
 Temporary blocking uses configurable consecutive-failure thresholds and cooldowns. Providers become eligible again when the cooldown expires. No periodic API probes or simultaneous fan-out are planned.
 
