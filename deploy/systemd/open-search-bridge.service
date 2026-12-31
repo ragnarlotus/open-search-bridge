@@ -1,0 +1,25 @@
+[Unit]
+Description=Open Search Bridge
+After=network.target
+
+[Service]
+Type=exec
+User=open-search-bridge
+Group=open-search-bridge
+StateDirectory=open-search-bridge
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/open-search-bridge
+ExecStart=/usr/local/bin/open-search-bridge --config-dir /etc/open-search-bridge
+
+UMask=0077
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=45s
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=multi-user.target

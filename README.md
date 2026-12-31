@@ -4,9 +4,9 @@ Lightweight, self-hosted web search API aggregator with configurable load balanc
 
 Open Search Bridge is designed to work with Open WebUI and other HTTP clients without requiring changes to the client. It delegates web searches to existing search APIs; it is not a search engine, a scraper, or a web content loader.
 
-**Status:** Initial development. The Go module, shared provider contract, configuration loader, SQLite quota storage, provider selection strategies, search coordination with failover, the Tavily and Firecrawl adapters, and focused tests are in place. The application can be built and started as a standalone HTTP service. Native systemd installation instructions are pending.
+**Status:** Initial development. The Go module, shared provider contract, configuration loader, SQLite quota storage, provider selection strategies, search coordination with failover, the Tavily and Firecrawl adapters, and focused tests are in place. The application can be built and started as a standalone HTTP service. Native installation instructions and an example systemd unit are available; live deployment validation is pending.
 
-## Planned features
+## Features
 
 - Independent provider adapters, initially Tavily and Firecrawl.
 - Configurable provider activation, ordering, weights and monthly request limits.
@@ -35,6 +35,10 @@ Set a bridge API key and enable the desired providers using `config.toml` and `s
 `--config-dir` selects the directory containing the three TOML files and defaults to the current working directory. Relative database paths resolve against that directory. The process validates configuration and enabled adapters and initializes SQLite before accepting requests. If no providers are enabled, it starts with a warning and searches return HTTP 503. Check the command's options using `--help`.
 
 Logs use structured text on standard error, suitable for the systemd journal. The service listens on `127.0.0.1:8080` by default, using HTTP. Bind to a wider network only where needed; use a trusted network or TLS termination to protect the Bearer token in transit. SIGINT and SIGTERM initiate graceful shutdown, with up to 30 seconds for active requests to finish.
+
+## Native installation
+
+For a persistent Linux installation, including Debian 13 and an LXC environment with systemd, follow the [native installation guide](docs/installation.md). It covers the service account, separate configuration and state directories, installation of the [example systemd unit](deploy/systemd/open-search-bridge.service), no-credit smoke checks, Open WebUI integration and safe upgrades.
 
 ## HTTP API
 
@@ -148,7 +152,7 @@ The service uses Go, its standard HTTP library and SQLite. Provider adapters are
 
 ## Development
 
-Automated tests will cover the HTTP contract, balancing, quotas, configuration and failover using simulated providers and local databases. API calls to real providers are reserved for deliberate integration tests.
+Automated tests cover the HTTP contract, balancing, quotas, configuration and failover using simulated providers and local databases. API calls to real providers are reserved for deliberate integration tests.
 
 Development and CI initially use Go 1.27.5. GitHub Actions runs tests, static analysis and compilation with CGO disabled on pull requests to `main`. These checks are informational and are not required status checks for merging. Changes must still go through a pull request.
 
