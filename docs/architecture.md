@@ -1,0 +1,112 @@
+# Implementation architecture
+
+This document records the approved package boundaries, dependency direction and implementation decisions. [README.md](../README.md) defines the project scope and observable search contract. The layout below is a target, not a claim that the packages are already implemented.
+
+## Repository layout
+
+```text
+open-search-bridge/
+├── .github/
+│   └── workflows/
+│       └── ci.yml
+├── cmd/
+│   └── open-search-bridge/
+│       └── main.go
+├── internal/
+│   ├── config/
+│   ├── logging/
+│   ├── server/
+│   ├── search/
+│   └── storage/
+├── providers/
+│   ├── tavily/
+│   └── firecrawl/
+├── docs/
+│   └── architecture.md
+├── .gitignore
+├── AGENTS.md
+├── config.default.toml
+├── secrets.example.toml
+├── go.mod
+├── go.sum
+├── LICENSE
+└── README.md
+```
+
+Use one Go module and one executable. Keep implementation details under `internal/`, except for the deliberately separate provider extension packages. Create packages and files only as their responsibilities are implemented. The layout is not intended to impose a file per operation or a package per small responsibility.
+
+## Responsibilities and dependencies
+
+```text
+                         HTTP clients
+                              |
+                              v
+                           server
+                              |
+                              v
+                           search
+                         /        \
+                        v          v
+                    storage     providers
+                        |      (common contract)
+                        v
+                      SQLite
+
+          cmd/open-search-bridge assembles the service:
+          config, logging, storage, search, server,
+          and the concrete Tavily and Firecrawl adapters.
+```
+
+| Package | Responsibility |
+| --- | --- |
+| `cmd/open-search-bridge` | Load configuration, initialize logging and persistence, construct and register adapters, assemble dependencies and manage the service lifecycle. |
+| `internal/config` | Load, merge and validate TOML configuration and credentials. |
+| `internal/logging` | Configure structured diagnostic logging. |
+| `internal/server` | HTTP transport, bridge authentication, incoming request validation and JSON responses. |
+| `internal/search` | Coordinate searches, selection strategies, quota policy, availability and sequential failover. |
+| `internal/storage` | SQLite lifecycle, migrations, persistent quota counters and atomic quota operations. |
+| `providers` | Shared provider interface and common provider request/result contracts. |
+| `providers/tavily` | Tavily-specific API requests, credentials, responses and errors. |
+| `providers/firecrawl` | Firecrawl-specific API requests, credentials, responses and errors. |
+
+The server delegates searches to the search core. The core depends on the provider contract and the persistence operations it needs, not on concrete provider adapters. Concrete adapters implement the provider contract; they do not depend on the search core or storage. The executable is the composition point. Configuration and logging support the application without owning search behavior.
+
+Keep balancer algorithms, quota eligibility and failover within the search package by default. Separate related files when useful, but do not add packages or interface layers solely for separation. Depend on packages directly when sufficient and introduce interfaces where they enable actual substitution or testing.
+
+## Provider extension model
+
+The top-level `providers/` directory is the extension boundary. The location makes these packages importable outside the module, unlike packages inside `internal/`; it does not imply a stable external Go library API.
+
+All adapters are statically included in the executable through ordinary Go imports and explicit registration at startup. There is no runtime plugin discovery, dynamic library loading, separate module per provider, or requirement to change the search core when introducing an adapter. Adding a provider consists of implementing its package, registering it at initialization and recompiling.
+
+The common configuration loader owns common settings and merging. Each adapter owns its provider-specific option validation, authentication, API request construction, error interpretation and normalization to the common result format. Adding provider-specific options must not require changes to the common selection algorithms.
+
+## Technology decisions
+
+- Go 1.27.5 is the initial development and CI toolchain. The module's minimum Go directive will be determined by the actual supported language and dependency requirements, separately from the CI toolchain version.
+- Use the standard HTTP, JSON, logging and SQL packages. No external web framework or ORM is needed.
+- Use `github.com/BurntSushi/toml`, consistent with Postela, for TOML decoding and unknown-key identification. The application owns per-setting overrides and validation of the merged configuration.
+- Use SQLite through `database/sql` and `modernc.org/sqlite`, without CGO. Keep persistence in one package with direct, parameterized SQL and no generic repository layer.
+- Native Linux deployment under systemd is the target, including Debian 13. No Docker or external database services are required.
+
+## Configuration and persistence
+
+Load the tracked `config.default.toml`, override individual settings from untracked `config.toml`, and load credentials from untracked `secrets.toml`. Validate effective configuration before starting the service; configuration is applied on restart. The packaged defaults and the example secrets file must never contain real credentials.
+
+Persist quota usage by provider and monthly period in SQLite. An unseen period starts at zero; previous periods remain available for diagnostics. A selection must not exceed the configured limit when concurrent requests arrive. Check and reserve the available quota atomically, and establish the exact accounting policy for provider failures during implementation.
+
+Use `PRAGMA user_version` as the application schema version, with zero representing an uninitialized schema and consecutive positive versions representing applied migrations. Run pending migrations at startup before serving requests. Transactional schema changes and their version updates must succeed together. Refuse an unsupported newer schema; abort startup on a failed migration rather than serving with an inconsistent database.
+
+## Search coordination
+
+The search core uses the explicitly configured provider order and one of three strategies:
+
+- `priority`: select the first eligible provider.
+- `round-robin`: select eligible providers cyclically in the configured order (default).
+- `smooth-weighted-round-robin`: distribute selections smoothly by configured weights.
+
+Weights default to 1 and are independent of monthly limits. Selection excludes disabled, quota-exhausted and temporarily blocked providers. The search core applies sequential failover, with at most one attempt per provider per incoming search. A successful empty result is a valid response and stops failover.
+
+Temporary blocking uses configurable consecutive-failure thresholds and cooldowns. Providers become eligible again when the cooldown expires. No periodic API probes or simultaneous fan-out are planned.
+
+Provider-specific failure classification, failed-attempt accounting, timeout defaults and monthly-period boundaries will be settled during implementation with the relevant provider documentation and focused tests.

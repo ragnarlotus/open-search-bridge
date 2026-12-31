@@ -46,13 +46,9 @@ The response is a JSON array with no enclosing object:
 
 A successful search with no results returns an empty array. The bridge API key is separate from the provider API keys. URL content retrieval and RAG are outside the scope of the bridge.
 
-## Architecture
+## Search behavior
 
-The service uses Go (initial toolchain: 1.27.5), the standard HTTP library, SQLite through `database/sql` and `modernc.org/sqlite`, and TOML via `github.com/pelletier/go-toml/v2`. No web framework, ORM, dynamic plugins, external database service, or Docker installation is required.
-
-Provider adapters implement a common Go interface and are registered at application startup. Their responsibilities are provider-specific authentication, requests, response and error interpretation, and result normalization. Adding a provider requires a new adapter, registration and recompilation, not changes to the balancing or quota logic.
-
-The core selects one eligible provider per search. A provider must be enabled, within its quota and not temporarily blocked. On failure, it tries another eligible provider; each provider can be attempted at most once for the same search. A successful response with no results is not a failure. No periodic provider probes or concurrent fan-out are planned.
+The bridge selects one eligible provider per search. A provider must be enabled, within its quota and not temporarily blocked. On failure, it tries another eligible provider; each provider can be attempted at most once for the same search. A successful response with no results is not a failure. No periodic provider probes or concurrent fan-out are planned.
 
 ### Distribution strategies
 
@@ -64,7 +60,7 @@ The core selects one eligible provider per search. A provider must be enabled, w
 
 Ordering is explicit, and weights are independent of monthly limits. The default weight is 1.
 
-Quota counters are stored per provider and monthly period. Each new period starts with zero recorded usage without a scheduled reset job; previous periods remain available for diagnostics. Quota checks and reservations must be safe under concurrent requests. Exact provider-specific accounting and error classification will be established during development against the relevant API documentation.
+Quota counters persist across restarts. Each new monthly period starts with zero recorded usage without a scheduled reset job; previous periods remain available for diagnostics. Quota checks and reservations must be safe under concurrent requests. Exact provider-specific accounting and error classification will be established during development against the relevant API documentation.
 
 ## Configuration
 
@@ -79,9 +75,15 @@ The following files will be used once configuration support is implemented:
 
 Configuration is read and validated at startup. Unknown or invalid settings must be rejected; changes are applied by restarting the service. Real credentials must never be committed or logged.
 
+## Architecture
+
+The service uses Go, its standard HTTP library and SQLite. Provider adapters are compiled into the executable. See [docs/architecture.md](docs/architecture.md) for the approved package structure, dependency boundaries and implementation decisions.
+
 ## Development
 
 Automated tests will cover the HTTP contract, balancing, quotas, configuration and failover using simulated providers and local databases. API calls to real providers are reserved for deliberate integration tests.
+
+GitHub Actions runs tests, static analysis and compilation on pull requests to `main`. These checks are informational and are not required status checks for merging. Changes must still go through a pull request.
 
 See [AGENTS.md](AGENTS.md) for development conventions.
 
