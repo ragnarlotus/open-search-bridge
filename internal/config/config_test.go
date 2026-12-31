@@ -1,0 +1,143 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const bridgeSecret = `[server]
+api_key = "bridge-test-key"
+`
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func loadTestConfig(t *testing.T, override, secrets string) (Config, Secrets, error) {
+	t.Helper()
+	dir := t.TempDir()
+	overridePath := filepath.Join(dir, "config.toml")
+	secretsPath := filepath.Join(dir, "secrets.toml")
+	if override != "" {
+		writeFile(t, overridePath, override)
+	}
+	writeFile(t, secretsPath, secrets)
+	return Load(filepath.Join("..", "..", "config.default.toml"), overridePath, secretsPath)
+}
+
+func TestLoadDefaultsWithoutOverrides(t *testing.T) {
+	cfg, credentials, err := loadTestConfig(t, "", bridgeSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Host != "127.0.0.1" || cfg.Server.Port != 8080 {
+		t.Fatalf("unexpected server defaults: %+v", cfg.Server)
+	}
+	if cfg.Balancer.Strategy != "round-robin" || len(cfg.Balancer.Order) != 2 {
+		t.Fatalf("unexpected balancer defaults: %+v", cfg.Balancer)
+	}
+	for _, name := range []string{"tavily", "firecrawl"} {
+		provider, ok := cfg.Providers[name]
+		if !ok || provider.Enabled || provider.Weight != 1 || provider.MonthlyLimit != 0 {
+			t.Errorf("unexpected provider defaults for %s: %+v", name, provider)
+		}
+	}
+	if credentials.Server.APIKey != "bridge-test-key" {
+		t.Error("bridge credential was not loaded")
+	}
+}
+
+func TestLoadOverridesMergeTablesAndReplaceArrays(t *testing.T) {
+	cfg, credentials, err := loadTestConfig(t, `[server]
+port = 9000
+
+[balancer]
+strategy = "priority"
+order = ["tavily"]
+
+[providers.tavily]
+enabled = true
+monthly_limit = 100
+`, bridgeSecret+`
+[providers.tavily]
+api_key = "provider-test-key"
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Host != "127.0.0.1" || cfg.Server.Port != 9000 {
+		t.Fatalf("server override did not preserve default host: %+v", cfg.Server)
+	}
+	if cfg.Balancer.Strategy != "priority" || len(cfg.Balancer.Order) != 1 || cfg.Balancer.Order[0] != "tavily" ||
+		cfg.Balancer.FailureThreshold != 3 || cfg.Balancer.CooldownSeconds != 60 {
+		t.Fatalf("balancer overrides did not preserve defaults and replace order: %+v", cfg.Balancer)
+	}
+	if p := cfg.Providers["tavily"]; !p.Enabled || p.MonthlyLimit != 100 || p.Weight != 1 {
+		t.Errorf("partial provider override failed: %+v", p)
+	}
+	if cfg.Providers["firecrawl"].Enabled || cfg.Providers["firecrawl"].Weight != 1 {
+		t.Error("unmodified provider defaults were not retained")
+	}
+	if credentials.Providers["tavily"].APIKey != "provider-test-key" {
+		t.Error("provider credential was not loaded")
+	}
+}
+
+func TestLoadRejectsInvalidConfiguration(t *testing.T) {
+	tests := []struct {
+		name     string
+		override string
+		secrets  string
+		want     string
+	}{
+		{"unknown setting", "[server]\nporrt = 9000", bridgeSecret, "unknown keys"},
+		{"unknown provider setting", "[providers.tavily]\nweigth = 2", bridgeSecret, "unknown keys"},
+		{"wrong value type", "[server]\nport = \"invalid-value\"", bridgeSecret, "effective configuration"},
+		{"invalid port", "[server]\nport = 0", bridgeSecret, "server.port"},
+		{"invalid strategy", "[balancer]\nstrategy = \"invalid\"", bridgeSecret, "balancer.strategy"},
+		{"invalid threshold", "[balancer]\nfailure_threshold = 0", bridgeSecret, "balancer.failure_threshold"},
+		{"invalid cooldown", "[balancer]\ncooldown_seconds = 0", bridgeSecret, "balancer.cooldown_seconds"},
+		{"invalid weight", "[providers.tavily]\nweight = 0", bridgeSecret, "providers.tavily.weight"},
+		{"negative quota", "[providers.tavily]\nmonthly_limit = -1", bridgeSecret, "monthly_limit"},
+		{"enabled without quota", "[providers.tavily]\nenabled = true", bridgeSecret, "monthly_limit"},
+		{"duplicate order", "[balancer]\norder = [\"tavily\", \"tavily\"]", bridgeSecret, "duplicate provider"},
+		{"unknown order", "[balancer]\norder = [\"unknown\"]", bridgeSecret, "unknown provider"},
+		{"enabled missing from order", "[balancer]\norder = []\n[providers.tavily]\nenabled = true\nmonthly_limit = 100", bridgeSecret, "enabled provider"},
+		{"missing provider key", "[providers.tavily]\nenabled = true\nmonthly_limit = 100", bridgeSecret, "secrets.providers.tavily.api_key"},
+		{"missing bridge key", "", "[server]\napi_key = \"\"", "secrets.server.api_key"},
+		{"bridge key with whitespace", "", "[server]\napi_key = \"has whitespace\"", "secrets.server.api_key"},
+		{"unknown secret setting", "", bridgeSecret+"\n[providers.tavily]\napi_keey = \"secret-marker\"", "unknown keys"},
+		{"unknown provider credentials", "", bridgeSecret+"\n[providers.unknown]\napi_key = \"secret-marker\"", "unknown provider"},
+		{"malformed secret", "", "[server]\napi_key = \"secret-marker", "secrets"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, err := loadTestConfig(t, tt.override, tt.secrets)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("expected error containing %q, got %v", tt.want, err)
+			}
+			if strings.Contains(err.Error(), "secret-marker") {
+				t.Error("error contains a credential value")
+			}
+		})
+	}
+}
+
+func TestLoadRequiresDefaultsAndSecrets(t *testing.T) {
+	dir := t.TempDir()
+	missingPath := filepath.Join(dir, "missing.toml")
+	_, _, err := Load(missingPath, missingPath, missingPath)
+	if err == nil || !strings.Contains(err.Error(), "default configuration") {
+		t.Fatalf("expected missing defaults error, got %v", err)
+	}
+	_, _, err = Load(filepath.Join("..", "..", "config.default.toml"), missingPath, missingPath)
+	if err == nil || !strings.Contains(err.Error(), "read secrets") {
+		t.Fatalf("expected missing secrets error, got %v", err)
+	}
+}
