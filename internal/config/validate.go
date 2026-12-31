@@ -17,7 +17,7 @@ func (c Config) validate(secrets Secrets) error {
 	}
 
 	switch c.Balancer.Strategy {
-	case "priority", "round-robin", "smooth-weighted-round-robin":
+	case "priority", "round-robin", "smooth-weighted-round-robin", "quota-proportional":
 	default:
 		return fmt.Errorf("balancer.strategy: unsupported strategy")
 	}

@@ -4,6 +4,7 @@ package search
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"sync"
 
 	"github.com/ragnarlotus/open-search-bridge/internal/config"
@@ -38,7 +39,7 @@ const maxTotalWeight = int64(math.MaxInt32)
 // adapters. Every enabled provider must have a concrete implementation.
 func newBalancer(cfg config.Config, registered map[string]providers.Provider) (*balancer, error) {
 	switch cfg.Balancer.Strategy {
-	case "priority", "round-robin", "smooth-weighted-round-robin":
+	case "priority", "round-robin", "smooth-weighted-round-robin", "quota-proportional":
 	default:
 		return nil, fmt.Errorf("unsupported balancing strategy")
 	}
@@ -78,18 +79,18 @@ func newBalancer(cfg config.Config, registered map[string]providers.Provider) (*
 	return b, nil
 }
 
-// selectProvider chooses exactly one enabled provider from the supplied
-// eligibility snapshot. Missing entries are ineligible. The caller must not
-// mutate the snapshot during selection. The returned entry is a copy;
-// its adapter is invoked outside the lock by the search coordinator.
-func (b *balancer) selectProvider(eligible map[string]bool) (providerEntry, bool) {
+// selectProvider chooses one provider from the globally available usage
+// snapshot, excluding instances that cannot be tried for this request.
+// The presence of an entry in available indicates available quota and health.
+// A retry must not advance the global SWRR sequence. No I/O is performed.
+func (b *balancer) selectProvider(available map[string]int64, excluded map[string]bool, firstAttempt bool) (providerEntry, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	switch b.strategy {
 	case "priority":
 		for _, entry := range b.entries {
-			if eligible[entry.name] {
+			if _, ok := available[entry.name]; ok && !excluded[entry.name] {
 				return entry, true
 			}
 		}
@@ -97,27 +98,30 @@ func (b *balancer) selectProvider(eligible map[string]bool) (providerEntry, bool
 		for offset := 0; offset < len(b.entries); offset++ {
 			index := (b.next + offset) % len(b.entries)
 			entry := b.entries[index]
-			if eligible[entry.name] {
+			if _, ok := available[entry.name]; ok && !excluded[entry.name] {
 				b.next = (index + 1) % len(b.entries)
 				return entry, true
 			}
 		}
 	case "smooth-weighted-round-robin":
-		return b.selectWeighted(eligible)
+		return b.selectWeighted(available, excluded, firstAttempt)
+	case "quota-proportional":
+		return b.selectProportional(available, excluded)
 	}
 	return providerEntry{}, false
 }
 
 // selectWeighted is called with the selection mutex held.
-func (b *balancer) selectWeighted(eligible map[string]bool) (providerEntry, bool) {
-	// Rebalance from fresh scores on changes in availability. Unavailable
-	// providers build up no credit or debt while they are excluded.
+func (b *balancer) selectWeighted(available map[string]int64, excluded map[string]bool, firstAttempt bool) (providerEntry, bool) {
+	// Reset scores only for genuine changes in global availability.
+	// Request-specific exclusions must not be mistaken for cooldown or
+	// quota exhaustion.
 	changed := false
 	for i, entry := range b.entries {
-		available := eligible[entry.name]
-		if b.lastEligible[i] != available {
+		_, globallyAvailable := available[entry.name]
+		if b.lastEligible[i] != globallyAvailable {
 			changed = true
-			b.lastEligible[i] = available
+			b.lastEligible[i] = globallyAvailable
 		}
 	}
 	if changed {
@@ -125,21 +129,57 @@ func (b *balancer) selectWeighted(eligible map[string]bool) (providerEntry, bool
 	}
 
 	best := -1
-	var total int64
+	var bestScore, total int64
 	for i, entry := range b.entries {
-		if !eligible[entry.name] {
+		if _, ok := available[entry.name]; !ok || excluded[entry.name] {
 			continue
 		}
-		b.current[i] += entry.weight
+		score := b.current[i] + entry.weight
 		total += entry.weight
 		// Strict comparison preserves configured order on equal scores.
-		if best < 0 || b.current[i] > b.current[best] {
+		if best < 0 || score > bestScore {
+			best = i
+			bestScore = score
+		}
+		if firstAttempt {
+			b.current[i] = score
+		}
+	}
+	if best < 0 {
+		return providerEntry{}, false
+	}
+	// Failover selects the best remaining candidate without advancing the
+	// primary sequence. Incompatible providers retain their existing scores.
+	if firstAttempt {
+		b.current[best] -= total
+	}
+	return b.entries[best], true
+}
+
+// selectProportional chooses the least-consumed share of its monthly quota.
+// The caller supplies recorded usage including previously reserved attempts.
+func (b *balancer) selectProportional(available map[string]int64, excluded map[string]bool) (providerEntry, bool) {
+	best := -1
+	for i, entry := range b.entries {
+		used, ok := available[entry.name]
+		if !ok || excluded[entry.name] {
+			continue
+		}
+		if best < 0 || lessConsumed(used, entry.monthlyLimit, available[b.entries[best].name], b.entries[best].monthlyLimit) {
 			best = i
 		}
 	}
 	if best < 0 {
 		return providerEntry{}, false
 	}
-	b.current[best] -= total
 	return b.entries[best], true
+}
+
+// Compare nonnegative fractions exactly using full-width cross products.
+// Quotas are int64, so ordinary multiplication could overflow and converting
+// to float64 could lose the distinction between nearly equal fractions.
+func lessConsumed(used, limit, otherUsed, otherLimit int64) bool {
+	leftHi, leftLo := bits.Mul64(uint64(used), uint64(otherLimit))
+	rightHi, rightLo := bits.Mul64(uint64(otherUsed), uint64(limit))
+	return leftHi < rightHi || (leftHi == rightHi && leftLo < rightLo)
 }
