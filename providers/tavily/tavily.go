@@ -72,11 +72,19 @@ type searchResult struct {
 	Content *string `json:"content"`
 }
 
+// ValidateSearch checks locally whether the adapter can handle a request.
+func (c *Client) ValidateSearch(query string, count int) error {
+	if strings.TrimSpace(query) == "" || count <= 0 {
+		return errors.New("tavily: query must not be blank and count must be positive")
+	}
+	return nil
+}
+
 // Search makes at most one basic Tavily search request. Counts above the
 // API's limit are capped rather than issuing additional paid requests.
 func (c *Client) Search(ctx context.Context, query string, count int) ([]providers.Result, error) {
-	if strings.TrimSpace(query) == "" || count <= 0 {
-		return nil, errors.New("tavily: query must not be blank and count must be positive")
+	if err := c.ValidateSearch(query, count); err != nil {
+		return nil, err
 	}
 
 	limit := min(count, maxResults)

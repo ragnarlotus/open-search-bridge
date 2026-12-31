@@ -62,6 +62,9 @@ func (c Config) validate(secrets Secrets) error {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("providers: empty provider name")
 		}
+		if strings.TrimSpace(provider.Adapter) == "" || provider.Adapter != strings.TrimSpace(provider.Adapter) {
+			return fmt.Errorf("providers.%s.adapter: required without surrounding whitespace", name)
+		}
 		if provider.Weight <= 0 {
 			return fmt.Errorf("providers.%s.weight: must be positive", name)
 		}

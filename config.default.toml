@@ -17,6 +17,7 @@ path = "open-search-bridge.db"
 level = "INFO"
 
 [providers.tavily]
+adapter = "tavily"
 enabled = false
 weight = 1
 # A positive monthly limit is required when the provider is enabled.
@@ -24,6 +25,7 @@ monthly_limit = 0
 monthly_reset_day = 1
 
 [providers.firecrawl]
+adapter = "firecrawl"
 enabled = false
 weight = 1
 monthly_limit = 0

@@ -234,6 +234,12 @@ func TestSearchInvalidInputDoesNotContactAPI(t *testing.T) {
 	if _, err := client.Search(context.Background(), "query", 0); err == nil {
 		t.Error("expected invalid count error")
 	}
+	if err := client.ValidateSearch(strings.Repeat("a", maxQueryLength), 1); err != nil {
+		t.Errorf("maximum length should be accepted: %v", err)
+	}
+	if err := client.ValidateSearch(strings.Repeat("a", maxQueryLength+1), 1); err == nil {
+		t.Error("expected request validation to reject excessive length")
+	}
 	if _, err := client.Search(context.Background(), strings.Repeat("a", maxQueryLength+1), 1); err == nil {
 		t.Error("expected query length error")
 	}
