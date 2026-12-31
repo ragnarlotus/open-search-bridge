@@ -6,14 +6,16 @@ Open Search Bridge runs as a single Go executable under systemd. The example dep
 
 | Path | Purpose |
 | --- | --- |
-| `/usr/local/bin/open-search-bridge` | Executable, owned by root. |
-| `/etc/open-search-bridge/config.default.toml` | Unmodified defaults from the installed version. |
-| `/etc/open-search-bridge/config.toml` | Local overrides, preserved on updates. |
-| `/etc/open-search-bridge/secrets.toml` | Bridge and provider credentials, preserved on updates. |
-| `/var/lib/open-search-bridge/` | Persistent SQLite database and sidecar files. |
-| `/etc/systemd/system/open-search-bridge.service` | Service unit. |
+| `/opt/open-search-bridge/bin/open-search-bridge` | Executable, owned by root. |
+| `/usr/local/bin/open-search-bridge` | Symbolic link to the installed executable. |
+| `/opt/open-search-bridge/config/config.default.toml` | Unmodified defaults from the installed version. |
+| `/opt/open-search-bridge/config/config.toml` | Local overrides, preserved on updates. |
+| `/opt/open-search-bridge/config/secrets.toml` | Bridge and provider credentials, preserved on updates. |
+| `/opt/open-search-bridge/data/` | Persistent SQLite database and sidecar files. |
+| `/opt/open-search-bridge/deploy/systemd/open-search-bridge.service` | Installed copy of the supplied service unit. |
+| `/etc/systemd/system/open-search-bridge.service` | Active systemd unit, copied from the application directory. |
 
-Configuration files are root-owned and readable by the dedicated service group, but not writable by the service. Systemd creates the private state directory for the service user.
+Application files, configuration and persistent state are kept within `/opt/open-search-bridge`. The installation directory and executable are root-owned. Configuration files are root-owned and readable by the dedicated service group, but not writable by the service. Only the private data directory is owned and writable by the service user. The symbolic link provides convenient command-line access; systemd uses the executable's absolute path directly.
 
 ## 1. Build the executable
 
@@ -48,36 +50,47 @@ On a new installation, create the dedicated user and group. If an account of thi
 adduser --system --group --no-create-home --home /nonexistent \
   --shell /usr/sbin/nologin open-search-bridge
 
+install -d -o root -g root -m 0755 \
+  /opt/open-search-bridge \
+  /opt/open-search-bridge/bin \
+  /opt/open-search-bridge/deploy/systemd
+install -d -o root -g open-search-bridge -m 0750 /opt/open-search-bridge/config
+install -d -o open-search-bridge -g open-search-bridge -m 0700 /opt/open-search-bridge/data
+
 install -o root -g root -m 0755 bin/open-search-bridge \
+  /opt/open-search-bridge/bin/open-search-bridge
+ln -sT /opt/open-search-bridge/bin/open-search-bridge \
   /usr/local/bin/open-search-bridge
 
-install -d -o root -g open-search-bridge -m 0750 /etc/open-search-bridge
-install -o root -g open-search-bridge -m 0640 config.default.toml \
-  /etc/open-search-bridge/config.default.toml
+install -o root -g root -m 0644 deploy/systemd/open-search-bridge.service \
+  /opt/open-search-bridge/deploy/systemd/open-search-bridge.service
 
-if [ ! -e /etc/open-search-bridge/config.toml ]; then
+install -o root -g open-search-bridge -m 0640 config.default.toml \
+  /opt/open-search-bridge/config/config.default.toml
+
+if [ ! -e /opt/open-search-bridge/config/config.toml ]; then
   install -o root -g open-search-bridge -m 0640 /dev/null \
-    /etc/open-search-bridge/config.toml
+    /opt/open-search-bridge/config/config.toml
 fi
 
-if [ ! -e /etc/open-search-bridge/secrets.toml ]; then
+if [ ! -e /opt/open-search-bridge/config/secrets.toml ]; then
   install -o root -g open-search-bridge -m 0640 secrets.example.toml \
-    /etc/open-search-bridge/secrets.toml
+    /opt/open-search-bridge/config/secrets.toml
 fi
 ~~~
 
-The two conditional installation blocks deliberately preserve existing local configuration files. Check their ownership and permissions before starting the service; they should be `root:open-search-bridge` with mode `0640`. Do not put credentials in the unit file, command line or source checkout.
+The symbolic link is created on a new installation only. If the link path already exists, verify that it points to the intended executable before continuing; do not overwrite an unrelated file. The two conditional installation blocks deliberately preserve existing local configuration files. Check their ownership and permissions before starting the service; they should be `root:open-search-bridge` with mode `0640`. Do not put credentials in the unit file, command line or source checkout.
 
 ## 3. Configure the service
 
-Edit `/etc/open-search-bridge/config.toml` and set the database path to the persistent state directory. This override is required for the proposed layout: the shipped relative database path would otherwise resolve to the root-owned configuration directory.
+Edit `/opt/open-search-bridge/config/config.toml` and set the database path to the persistent state directory. This override is required for the proposed layout: the shipped relative database path would otherwise resolve to the root-owned configuration directory.
 
 ~~~toml
 [database]
-path = "/var/lib/open-search-bridge/open-search-bridge.db"
+path = "/opt/open-search-bridge/data/open-search-bridge.db"
 ~~~
 
-The shipped default bind address is `127.0.0.1:8080`. Keep it for the initial local test. In `/etc/open-search-bridge/secrets.toml`, set a strong, randomly generated bridge API key, leaving the provider credentials blank for the moment:
+The shipped default bind address is `127.0.0.1:8080`. Keep it for the initial local test. In `/opt/open-search-bridge/config/secrets.toml`, set a strong, randomly generated bridge API key, leaving the provider credentials blank for the moment:
 
 ~~~toml
 [server]
@@ -94,10 +107,10 @@ Replace the placeholder before starting the service. Both providers remain disab
 
 ## 4. Install and start the systemd unit
 
-Install the supplied [service unit](../deploy/systemd/open-search-bridge.service).
+Copy the installed [service unit](../deploy/systemd/open-search-bridge.service) into systemd's system unit directory. Keep the application-local copy for future maintenance.
 
 ~~~sh
-install -o root -g root -m 0644 deploy/systemd/open-search-bridge.service \
+install -o root -g root -m 0644 /opt/open-search-bridge/deploy/systemd/open-search-bridge.service \
   /etc/systemd/system/open-search-bridge.service
 
 systemd-analyze verify /etc/systemd/system/open-search-bridge.service
@@ -107,7 +120,7 @@ systemctl status --no-pager open-search-bridge.service
 journalctl -u open-search-bridge.service -n 50 --no-pager
 ~~~
 
-The unit runs the foreground executable as `open-search-bridge`, creates `/var/lib/open-search-bridge` with mode `0700` using `StateDirectory`, prevents privilege escalation with `NoNewPrivileges`, sets a restrictive `UMask`, and restarts failed processes. The 45-second systemd stop timeout leaves time for the application's 30-second graceful shutdown. Logs are available in the journal. Startup is not an explicit readiness notification; use the HTTP checks below to confirm that the listener is available.
+The unit runs the foreground executable as `open-search-bridge` with `/opt/open-search-bridge` as its working directory and `/opt/open-search-bridge/config` as its configuration directory. The private data directory is created during installation, not by systemd. The unit prevents privilege escalation with `NoNewPrivileges`, sets a restrictive `UMask`, and restarts failed processes. The 45-second systemd stop timeout leaves time for the application's 30-second graceful shutdown. Logs are available in the journal. Startup is not an explicit readiness notification; use the HTTP checks below to confirm that the listener is available.
 
 The example deliberately avoids additional filesystem sandbox and namespace settings that may depend on the LXC configuration. The unit does not request additional container privileges. If startup fails, inspect the journal and confirm the account, permissions, executable and configuration paths before changing any service or container security settings.
 
@@ -144,7 +157,7 @@ Set the provider keys in `secrets.toml`. Tavily requires a valid key; Firecrawl 
 
 ~~~toml
 [database]
-path = "/var/lib/open-search-bridge/open-search-bridge.db"
+path = "/opt/open-search-bridge/data/open-search-bridge.db"
 
 [providers.tavily]
 enabled = true
@@ -194,13 +207,13 @@ The core applies versioned SQLite migrations on startup. A newer schema is not a
 ~~~sh
 systemctl stop open-search-bridge.service
 backup_dir=$(mktemp -d /root/open-search-bridge-backup.XXXXXXXX)
-cp -a /etc/open-search-bridge "$backup_dir/config"
-cp -a /var/lib/open-search-bridge "$backup_dir/state"
+cp -a /opt/open-search-bridge/config "$backup_dir/config"
+cp -a /opt/open-search-bridge/data "$backup_dir/state"
 ~~~
 
 Keep this backup private and preserve ownership and permissions. Do not copy only a running SQLite database file: WAL files may contain committed state. Verify the backup before proceeding.
 
-Build or obtain the new executable, retain a copy of the previous version, and install the new binary, shipped default configuration and service unit from the same checkout using the corresponding install commands above. Keep `config.toml` and `secrets.toml` unchanged unless a documented configuration change requires an edit. Review new defaults and any migration notes, then reload the service unit if changed and start the service.
+Build or obtain the new executable, retain a copy of the previous version, and install the new binary, shipped default configuration and application-local service unit from the same checkout using the corresponding file installation commands in step 2. Copy the updated unit into `/etc/systemd/system/` as in step 4. There is no need to recreate the service account, directories or executable symbolic link. Keep `config.toml`, `secrets.toml` and the data directory unchanged unless a documented configuration change requires an edit. Do not remove and replace the entire application directory during an update. Review new defaults and any migration notes, then reload the service unit if changed and start the service.
 
 ~~~sh
 systemd-analyze verify /etc/systemd/system/open-search-bridge.service

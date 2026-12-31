@@ -38,7 +38,7 @@ Logs use structured text on standard error, suitable for the systemd journal. Th
 
 ## Native installation
 
-For a persistent Linux installation, including Debian 13 and an LXC environment with systemd, follow the [native installation guide](docs/installation.md). It covers the service account, separate configuration and state directories, installation of the [example systemd unit](deploy/systemd/open-search-bridge.service), no-credit smoke checks, Open WebUI integration and safe upgrades.
+For a persistent Linux installation, including Debian 13 and an LXC environment with systemd, follow the [native installation guide](docs/installation.md). It covers the service account, the self-contained `/opt/open-search-bridge` installation layout with separate configuration and state subdirectories, installation of the [example systemd unit](deploy/systemd/open-search-bridge.service), no-credit smoke checks, Open WebUI integration and safe upgrades.
 
 ## HTTP API
 

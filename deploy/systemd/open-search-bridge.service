@@ -6,10 +6,8 @@ After=network.target
 Type=exec
 User=open-search-bridge
 Group=open-search-bridge
-StateDirectory=open-search-bridge
-StateDirectoryMode=0700
-WorkingDirectory=/var/lib/open-search-bridge
-ExecStart=/usr/local/bin/open-search-bridge --config-dir /etc/open-search-bridge
+WorkingDirectory=/opt/open-search-bridge
+ExecStart=/opt/open-search-bridge/bin/open-search-bridge --config-dir /opt/open-search-bridge/config
 
 UMask=0077
 NoNewPrivileges=yes
