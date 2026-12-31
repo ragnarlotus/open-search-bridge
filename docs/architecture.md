@@ -86,14 +86,14 @@ The common configuration loader owns common settings and merging. Each adapter o
 - Go 1.27.5 is the initial development and CI toolchain. The module's minimum Go directive will be determined by the actual supported language and dependency requirements, separately from the CI toolchain version.
 - Use the standard HTTP, JSON, logging and SQL packages. No external web framework or ORM is needed.
 - Use `github.com/BurntSushi/toml`, consistent with Postela, for TOML decoding and unknown-key identification. The application owns per-setting overrides and validation of the merged configuration.
-- Use SQLite through `database/sql` and `modernc.org/sqlite`, without CGO. Keep persistence in one package with direct, parameterized SQL and no generic repository layer.
+- Use SQLite through `database/sql` and `modernc.org/sqlite` v1.64.0 (the version used in Postela), without CGO. Keep persistence in one package with direct, parameterized SQL and no generic repository layer.
 - Native Linux deployment under systemd is the target, including Debian 13. No Docker or external database services are required.
 
 ## Configuration and persistence
 
 Load the tracked `config.default.toml`, override individual settings from untracked `config.toml`, and load credentials from untracked `secrets.toml`. Validate effective configuration before starting the service; configuration is applied on restart. The packaged defaults and the example secrets file must never contain real credentials.
 
-Persist quota usage by provider and monthly period in SQLite. An unseen period starts at zero; previous periods remain available for diagnostics. A selection must not exceed the configured limit when concurrent requests arrive. Check and reserve the available quota atomically, and establish the exact accounting policy for provider failures during implementation.
+Persist quota usage by provider and monthly period in SQLite. An unseen period starts at zero; previous periods remain available for diagnostics. A selection must not exceed the configured limit when concurrent requests arrive. Check and reserve the available quota atomically using a conditional SQLite UPSERT: insert a new counter or increment the existing one only when below the configured limit. The store owns a connection pool initially limited to one connection, with WAL mode, foreign-key enforcement and a five-second busy timeout. Its constructor resolves relative database paths against the default configuration directory, initializes the database and migrates before returning an initialized store. No external provider call runs inside a database transaction. The core will determine the applicable monthly-period key and the exact accounting policy for failed requests.
 
 Use `PRAGMA user_version` as the application schema version, with zero representing an uninitialized schema and consecutive positive versions representing applied migrations. Run pending migrations at startup before serving requests. Transactional schema changes and their version updates must succeed together. Refuse an unsupported newer schema; abort startup on a failed migration rather than serving with an inconsistent database.
 
