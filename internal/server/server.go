@@ -13,13 +13,17 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/ragnarlotus/open-search-bridge/internal/search"
 	"github.com/ragnarlotus/open-search-bridge/providers"
 )
 
-const maxRequestBytes = 64 << 10
+const (
+	maxRequestBytes = 64 << 10
+	responseTimeout = 10 * time.Second
+)
 
 // Searcher is the search operation required by the HTTP transport.
 // The search service implements this interface.
@@ -182,6 +186,11 @@ func (h *Handler) writeError(w http.ResponseWriter, status int, code string) {
 }
 
 func (h *Handler) writeJSON(w http.ResponseWriter, status int, value any) {
+	// Start the write timeout only after the search has completed, so
+	// sequential provider failover is not cut short by an HTTP deadline.
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(responseTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		h.logger.Warn("failed to set HTTP response deadline")
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
