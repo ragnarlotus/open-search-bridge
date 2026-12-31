@@ -37,8 +37,11 @@ type Service struct {
 	timeout   time.Duration
 	now       func() time.Time
 
-	mu     sync.Mutex
-	health map[string]providerHealth
+	// Serialize usage snapshots, selection and reservations within this
+	// service without holding a lock during provider HTTP requests.
+	selectionMu sync.Mutex
+	mu          sync.Mutex
+	health      map[string]providerHealth
 }
 
 // New assembles the search service from validated configuration and
@@ -96,12 +99,11 @@ func (s *Service) Search(ctx context.Context, query string, count int) ([]provid
 			return nil, err
 		}
 
-		eligible, err := s.eligibleProviders(ctx, excluded)
+		entry, generation, reserved, err := s.reserveProvider(ctx, excluded, attempts == 0)
 		if err != nil {
 			return nil, err
 		}
-		entry, ok := s.balancer.selectProvider(eligible)
-		if !ok {
+		if !reserved {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
@@ -109,26 +111,6 @@ func (s *Service) Search(ctx context.Context, query string, count int) ([]provid
 				return nil, fmt.Errorf("%w (%d attempts)", ErrSearchFailed, attempts)
 			}
 			return nil, ErrNoProviderAvailable
-		}
-		excluded[entry.name] = true
-
-		// Recheck availability because another search may have blocked
-		// this provider after the eligibility snapshot was taken.
-		now := s.now()
-		generation, available := s.admit(entry.name, now)
-		if !available {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		reserved, err := s.store.TryReserve(ctx, entry.name, quotaPeriod(now, entry.monthlyResetDay), entry.monthlyLimit)
-		if err != nil {
-			return nil, err
-		}
-		if !reserved {
-			// A concurrent request may have consumed the last slot.
-			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -170,23 +152,73 @@ func (s *Service) Search(ctx context.Context, query string, count int) ([]provid
 	}
 }
 
-func (s *Service) eligibleProviders(ctx context.Context, excluded map[string]bool) (map[string]bool, error) {
-	eligible := make(map[string]bool, len(s.balancer.entries))
-	now := s.now()
-	for _, entry := range s.balancer.entries {
-		if excluded[entry.name] {
+// reserveProvider takes a coherent snapshot and reserves quota before
+// releasing the selection lock. Other searches can then see this reservation
+// even while the selected provider's network request is still in flight.
+func (s *Service) reserveProvider(ctx context.Context, excluded map[string]bool, firstAttempt bool) (providerEntry, uint64, bool, error) {
+	s.selectionMu.Lock()
+	defer s.selectionMu.Unlock()
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return providerEntry{}, 0, false, err
+		}
+
+		if len(excluded) == len(s.balancer.entries) {
+			return providerEntry{}, 0, false, nil
+		}
+
+		// Use a single timestamp for all quota periods in this snapshot
+		// and the reservation derived from it.
+		now := s.now()
+		available, err := s.availableProviders(ctx, now)
+		if err != nil {
+			return providerEntry{}, 0, false, err
+		}
+		entry, ok := s.balancer.selectProvider(available, excluded, firstAttempt)
+		if !ok {
+			return providerEntry{}, 0, false, nil
+		}
+		excluded[entry.name] = true
+
+		// A completed concurrent request may have blocked the instance
+		// while we were reading quota counters.
+		generation, healthy := s.admit(entry.name, s.now())
+		if !healthy {
 			continue
 		}
-		if _, available := s.admit(entry.name, now); !available {
+		if err := ctx.Err(); err != nil {
+			return providerEntry{}, 0, false, err
+		}
+		reserved, err := s.store.TryReserve(ctx, entry.name, quotaPeriod(now, entry.monthlyResetDay), entry.monthlyLimit)
+		if err != nil {
+			return providerEntry{}, 0, false, err
+		}
+		if reserved {
+			return entry, generation, true, nil
+		}
+		// The storage remains authoritative even if another connection
+		// has consumed the last slot since our snapshot.
+	}
+}
+
+// availableProviders reports global availability independently of the
+// request's local exclusions. Its values are persisted monthly usage.
+func (s *Service) availableProviders(ctx context.Context, now time.Time) (map[string]int64, error) {
+	available := make(map[string]int64, len(s.balancer.entries))
+	for _, entry := range s.balancer.entries {
+		if _, healthy := s.admit(entry.name, now); !healthy {
 			continue
 		}
 		used, err := s.store.Usage(ctx, entry.name, quotaPeriod(now, entry.monthlyResetDay))
 		if err != nil {
 			return nil, err
 		}
-		eligible[entry.name] = used < entry.monthlyLimit
+		if used < entry.monthlyLimit {
+			available[entry.name] = used
+		}
 	}
-	return eligible, nil
+	return available, nil
 }
 
 // Admit returns the current health generation and whether a provider is

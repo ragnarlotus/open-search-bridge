@@ -453,3 +453,160 @@ func TestInstancesOfSameAdapterHaveIndependentQuotaAndHealth(t *testing.T) {
 	expectUsage(t, s, "a", "2026-12", 2)
 	expectUsage(t, s, "b", "2026-12", 1)
 }
+
+func TestQuotaProportionalConcurrentReservations(t *testing.T) {
+	cfg, _ := testBalancerConfig("quota-proportional")
+	for name, limit := range map[string]int64{"a": 250, "b": 500, "c": 1000} {
+		settings := cfg.Providers[name]
+		settings.MonthlyLimit = limit
+		cfg.Providers[name] = settings
+	}
+
+	const total = 14
+	entered := make(chan string, total)
+	release := make(chan struct{})
+	registered := make(map[string]providers.Provider)
+	for _, name := range []string{"a", "b", "c"} {
+		registered[name] = providerFunc(func(ctx context.Context, query string, count int) ([]providers.Result, error) {
+			entered <- name
+			select {
+			case <-release:
+				return simulatedProvider{name: name}.Search(ctx, query, count)
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+	}
+	s := makeSearchService(t, cfg, registered)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	start := make(chan struct{})
+	outcomes := make(chan error, total)
+	for i := 0; i < total; i++ {
+		go func() {
+			<-start
+			_, err := s.Search(ctx, "query", 1)
+			outcomes <- err
+		}()
+	}
+	close(start)
+
+	// All requests must enter their network phase before any completes.
+	// This also verifies that selection never holds the lock during I/O.
+	counts := make(map[string]int64)
+	received := 0
+collect:
+	for received < total {
+		select {
+		case name := <-entered:
+			counts[name]++
+			received++
+		case <-ctx.Done():
+			break collect
+		}
+	}
+	close(release)
+	for i := 0; i < total; i++ {
+		if err := <-outcomes; err != nil {
+			t.Errorf("concurrent search failed: %v", err)
+		}
+	}
+	if received != total || counts["a"] != 2 || counts["b"] != 4 || counts["c"] != 8 {
+		t.Fatalf("unexpected concurrent distribution: received %d, counts %v", received, counts)
+	}
+	for name, want := range map[string]int64{"a": 2, "b": 4, "c": 8} {
+		expectUsage(t, s, name, "2026-12", want)
+	}
+}
+
+func TestQuotaProportionalUsesRecordedFailedAttempts(t *testing.T) {
+	cfg := searchTestConfig()
+	cfg.Balancer.Strategy = "quota-proportional"
+	settings := cfg.Providers["b"]
+	settings.MonthlyLimit = 20
+	cfg.Providers["b"] = settings
+
+	registered := map[string]providers.Provider{
+		"a": providerFunc(func(context.Context, string, int) ([]providers.Result, error) {
+			return nil, errors.New("simulated failure")
+		}),
+		"b": simulatedProvider{name: "b"},
+	}
+	s := makeSearchService(t, cfg, registered)
+	expectSearch(t, s, "b") // a is selected first, fails, and consumes one request.
+	expectUsage(t, s, "a", "2026-12", 1)
+	expectUsage(t, s, "b", "2026-12", 1)
+
+	// Reconstructing the coordinator loses transient state but not quota
+	// history. b has consumed 5% and a 10%; b must be selected first.
+	restarted, err := New(cfg, registered, s.store, s.logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted.now = s.now
+	expectSearch(t, restarted, "b")
+	expectUsage(t, restarted, "a", "2026-12", 1)
+	expectUsage(t, restarted, "b", "2026-12", 2)
+}
+
+func TestQuotaProportionalRespectsIndependentResetDays(t *testing.T) {
+	cfg := searchTestConfig()
+	cfg.Balancer.Strategy = "quota-proportional"
+	settings := cfg.Providers["b"]
+	settings.MonthlyResetDay = 15
+	cfg.Providers["b"] = settings
+
+	s := makeSearchService(t, cfg, map[string]providers.Provider{
+		"a": simulatedProvider{name: "a"},
+		"b": simulatedProvider{name: "b"},
+	})
+	now := time.Date(2026, 12, 14, 23, 59, 59, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	for i := 0; i < 5; i++ {
+		reserved, err := s.store.TryReserve(context.Background(), "b", "2026-11", 10)
+		if err != nil || !reserved {
+			t.Fatalf("seed b quota: %v, %v", reserved, err)
+		}
+	}
+	expectSearch(t, s, "a")
+	now = now.Add(time.Second)
+	expectSearch(t, s, "b") // b's new period is unused; a has consumed 10%.
+	expectUsage(t, s, "a", "2026-12", 1)
+	expectUsage(t, s, "b", "2026-11", 5)
+	expectUsage(t, s, "b", "2026-12", 1)
+}
+
+func TestWeightedPrimarySequenceSurvivesIntermittentFailure(t *testing.T) {
+	cfg := searchTestConfig()
+	cfg.Balancer.Strategy = "smooth-weighted-round-robin"
+	settings := cfg.Providers["a"]
+	settings.Weight = 3
+	cfg.Providers["a"] = settings
+
+	var calls []string
+	aCalls := 0
+	s := makeSearchService(t, cfg, map[string]providers.Provider{
+		"a": providerFunc(func(ctx context.Context, query string, count int) ([]providers.Result, error) {
+			calls = append(calls, "a")
+			aCalls++
+			if aCalls%2 == 1 {
+				return nil, errors.New("intermittent failure")
+			}
+			return simulatedProvider{name: "a"}.Search(ctx, query, count)
+		}),
+		"b": providerFunc(func(ctx context.Context, query string, count int) ([]providers.Result, error) {
+			calls = append(calls, "b")
+			return simulatedProvider{name: "b"}.Search(ctx, query, count)
+		}),
+	})
+
+	for i, want := range []string{"a", "a", "b", "a", "a", "a", "b", "a"} {
+		calls = nil
+		if _, err := s.Search(context.Background(), "query", 1); err != nil {
+			t.Fatalf("search %d: %v", i+1, err)
+		}
+		if len(calls) == 0 || calls[0] != want {
+			t.Fatalf("search %d: calls %v; want primary %s", i+1, calls, want)
+		}
+	}
+}

@@ -207,3 +207,13 @@ api_key = "account-test-key"
 		t.Fatal("adding instances enabled shipped defaults")
 	}
 }
+
+func TestLoadQuotaProportionalStrategy(t *testing.T) {
+	cfg, _, err := loadTestConfig(t, "[balancer]\nstrategy = \"quota-proportional\"\n", bridgeSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Balancer.Strategy != "quota-proportional" {
+		t.Fatalf("unexpected strategy: %q", cfg.Balancer.Strategy)
+	}
+}

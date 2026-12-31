@@ -4,6 +4,7 @@ host = "127.0.0.1"
 port = 8080
 
 [balancer]
+# priority, round-robin, smooth-weighted-round-robin, or quota-proportional
 strategy = "round-robin"
 order = ["tavily", "firecrawl"]
 failure_threshold = 3
