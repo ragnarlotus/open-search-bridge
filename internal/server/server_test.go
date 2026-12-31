@@ -292,3 +292,31 @@ func TestHTTPIntegrationWithSearchCoordinator(t *testing.T) {
 		t.Fatalf("exhausted providers were contacted: %v", calls)
 	}
 }
+
+// deadlineRecorder implements the write-deadline operation exposed by
+// real net/http response writers.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (r *deadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	r.deadline = deadline
+	return nil
+}
+
+func TestResponseWriteDeadlineBeginsAfterSearch(t *testing.T) {
+	w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	h := testHandler(t, searchFunc(func(context.Context, string, int) ([]providers.Result, error) {
+		if !w.deadline.IsZero() {
+			t.Error("response deadline was set before the search completed")
+		}
+		return nil, nil
+	}))
+	before := time.Now()
+	h.ServeHTTP(w, searchHTTP(http.MethodPost, "/search", "{\"query\":\"test\",\"count\":1}"))
+	after := time.Now()
+	if w.Code != http.StatusOK || w.deadline.Before(before.Add(responseTimeout)) || w.deadline.After(after.Add(responseTimeout)) {
+		t.Fatalf("unexpected response deadline: status=%d deadline=%v", w.Code, w.deadline)
+	}
+}

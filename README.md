@@ -4,7 +4,7 @@ Lightweight, self-hosted web search API aggregator with configurable load balanc
 
 Open Search Bridge is designed to work with Open WebUI and other HTTP clients without requiring changes to the client. It delegates web searches to existing search APIs; it is not a search engine, a scraper, or a web content loader.
 
-**Status:** Initial development. The Go module, shared provider contract, configuration loader, SQLite quota storage, provider selection strategies, search coordination with failover, the Tavily and Firecrawl adapters, and focused tests are in place. The HTTP search handler is implemented. Executable startup and installation instructions are not available yet.
+**Status:** Initial development. The Go module, shared provider contract, configuration loader, SQLite quota storage, provider selection strategies, search coordination with failover, the Tavily and Firecrawl adapters, and focused tests are in place. The application can be built and started as a standalone HTTP service. Native systemd installation instructions are pending.
 
 ## Planned features
 
@@ -14,6 +14,27 @@ Open Search Bridge is designed to work with Open WebUI and other HTTP clients wi
 - Sequential failover and configurable temporary blocking after consecutive failures.
 - A common search result format, file-based configuration and diagnostic logging.
 - Native deployment as a lightweight Go executable managed by systemd on Linux, including Debian 13.
+
+## Build and run
+
+From the repository root, with the supported Go toolchain installed:
+
+~~~sh
+mkdir -p bin
+CGO_ENABLED=0 go build -o bin/open-search-bridge ./cmd/open-search-bridge
+test -e secrets.toml || cp secrets.example.toml secrets.toml
+chmod 600 secrets.toml
+~~~
+
+Set a bridge API key and enable the desired providers using `config.toml` and `secrets.toml` as described below. Keep the shipped default configuration unchanged. Then start the executable:
+
+~~~sh
+./bin/open-search-bridge --config-dir .
+~~~
+
+`--config-dir` selects the directory containing the three TOML files and defaults to the current working directory. Relative database paths resolve against that directory. The process validates configuration and enabled adapters and initializes SQLite before accepting requests. If no providers are enabled, it starts with a warning and searches return HTTP 503. Check the command's options using `--help`.
+
+Logs use structured text on standard error, suitable for the systemd journal. The service listens on `127.0.0.1:8080` by default, using HTTP. Bind to a wider network only where needed; use a trusted network or TLS termination to protect the Bearer token in transit. SIGINT and SIGTERM initiate graceful shutdown, with up to 30 seconds for active requests to finish.
 
 ## HTTP API
 
