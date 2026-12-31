@@ -21,8 +21,12 @@ open-search-bridge/
 ├── providers/
 │   ├── tavily/
 │   └── firecrawl/
+├── deploy/
+│   └── systemd/
+│       └── open-search-bridge.service
 ├── docs/
-│   └── architecture.md
+│   ├── architecture.md
+│   └── installation.md
 ├── .gitignore
 ├── AGENTS.md
 ├── config.default.toml
@@ -124,3 +128,5 @@ The executable uses the standard flag package and accepts `--config-dir` (curren
 HTTP connection limits are a five-second header-read timeout, 15-second request-read timeout, 60-second idle timeout and a configured maximum header size of 32 KiB. Responses receive a ten-second write deadline when serialization is about to begin, rather than a fixed server write timeout that includes the entire sequential provider search. The configured per-provider deadlines remain authoritative during search execution.
 
 SIGINT and SIGTERM stop accepting new requests, close idle connections and allow active requests to complete for up to 30 seconds. On expiry, the process cancels active request contexts and closes their connections. SQLite remains open throughout graceful shutdown and is closed after the HTTP server stops; a forced shutdown reports a nonzero exit status. The executable runs in the foreground and leaves service supervision and TLS termination to deployment infrastructure.
+
+The [native installation guide](installation.md) and example systemd unit use a dedicated service identity and separate executable (`/usr/local/bin`), root-owned configuration (`/etc/open-search-bridge`) and private persistent state (`/var/lib/open-search-bridge`). The installed configuration overrides `database.path` with an absolute state-directory path. The default configuration remains unmodified and the service unit supervises the application without a PID file, external database or container runtime.
