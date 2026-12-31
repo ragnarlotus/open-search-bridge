@@ -4,7 +4,7 @@ Lightweight, self-hosted web search API aggregator with configurable load balanc
 
 Open Search Bridge is designed to work with Open WebUI and other HTTP clients without requiring changes to the client. It delegates web searches to existing search APIs; it is not a search engine, a scraper, or a web content loader.
 
-**Status:** Initial development. The Go module, shared provider contract, configuration loader, SQLite quota storage, provider selection strategies, search coordination with failover, the Tavily and Firecrawl adapters, and focused tests are in place. The HTTP service and installation instructions are not available yet.
+**Status:** Initial development. The Go module, shared provider contract, configuration loader, SQLite quota storage, provider selection strategies, search coordination with failover, the Tavily and Firecrawl adapters, and focused tests are in place. The HTTP search handler is implemented. Executable startup and installation instructions are not available yet.
 
 ## Planned features
 
@@ -17,7 +17,7 @@ Open Search Bridge is designed to work with Open WebUI and other HTTP clients wi
 
 ## HTTP API
 
-The search contract has been checked against the source of Open WebUI v0.14.3. Clients send an HTTP POST request to `/search`.
+The search contract has been checked against the [external search implementation](https://github.com/open-webui/open-webui/blob/v0.14.3/backend/open_webui/retrieval/web/external.py) and [result model](https://github.com/open-webui/open-webui/blob/v0.14.3/backend/open_webui/retrieval/web/main.py) in Open WebUI v0.14.3. Clients send an HTTP POST request to `/search`.
 
 ```http
 POST /search
@@ -44,7 +44,24 @@ The response is a JSON array with no enclosing object:
 ]
 ```
 
-A successful search with no results returns an empty array. The bridge API key is separate from the provider API keys. URL content retrieval and RAG are outside the scope of the bridge.
+A successful search with no results returns an empty array (`[]`), not `null`. The bridge API key is separate from the provider API keys. The request must contain a nonblank string `query` and a positive integer `count`. Requests must use JSON and contain exactly one JSON object with the documented fields; the body is limited to 64 KiB. Individual providers may return fewer than the requested number of results.
+
+Errors return an HTTP status and a small JSON object with an application-owned error code (for example, `{"error":"no-provider-available"}`).
+
+| HTTP status | Error code | Meaning |
+| --- | --- | --- |
+| 400 | `invalid-request` | Invalid JSON or search parameters. |
+| 401 | `unauthorized` | Missing or invalid bridge Bearer token. |
+| 404 | `not-found` | Unknown path. |
+| 405 | `method-not-allowed` | Search requires POST. |
+| 413 | `request-too-large` | Request exceeds the body limit. |
+| 415 | `unsupported-media-type` | Content type is not JSON. |
+| 502 | `search-failed` | All attempted providers failed. |
+| 503 | `no-provider-available` | No eligible provider remains before any attempt. |
+| 504 | `request-timeout` | Incoming search deadline expired. |
+| 500 | `internal-error` | Unexpected bridge failure, such as a quota store error. |
+
+Open WebUI v0.14.3 treats non-success HTTP responses as empty search results in its external search integration; the error code remains available to other HTTP clients and in bridge logs. The endpoint does not expose upstream credentials or error bodies. URL content retrieval and RAG are outside the scope of the bridge.
 
 ## Search behavior
 
