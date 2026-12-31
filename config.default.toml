@@ -1,0 +1,27 @@
+# Shipped defaults. Set only deployment-specific overrides in config.toml.
+[server]
+host = "127.0.0.1"
+port = 8080
+
+[balancer]
+strategy = "round-robin"
+order = ["tavily", "firecrawl"]
+failure_threshold = 3
+cooldown_seconds = 60
+
+[database]
+path = "open-search-bridge.db"
+
+[logging]
+level = "INFO"
+
+[providers.tavily]
+enabled = false
+weight = 1
+# A positive monthly limit is required when the provider is enabled.
+monthly_limit = 0
+
+[providers.firecrawl]
+enabled = false
+weight = 1
+monthly_limit = 0

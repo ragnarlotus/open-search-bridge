@@ -4,7 +4,7 @@ Lightweight, self-hosted web search API aggregator with configurable load balanc
 
 Open Search Bridge is designed to work with Open WebUI and other HTTP clients without requiring changes to the client. It delegates web searches to existing search APIs; it is not a search engine, a scraper, or a web content loader.
 
-**Status:** Initial development. The Go module, shared provider contract and its JSON format tests are in place. The service, provider adapters and installation instructions are not available yet.
+**Status:** Initial development. The Go module, shared provider contract, configuration loader and focused tests are in place. The service, provider adapters and installation instructions are not available yet.
 
 ## Planned features
 
@@ -64,7 +64,7 @@ Quota counters persist across restarts. Each new monthly period starts with zero
 
 ## Configuration
 
-The following files will be used once configuration support is implemented:
+Configuration is loaded from the following files:
 
 | File | Version controlled | Purpose |
 | --- | --- | --- |
@@ -73,7 +73,22 @@ The following files will be used once configuration support is implemented:
 | `secrets.example.toml` | Yes | Placeholder credential example. |
 | `secrets.toml` | No | Bridge and provider credentials. |
 
-Configuration is read and validated at startup. Unknown or invalid settings must be rejected; changes are applied by restarting the service. Real credentials must never be committed or logged.
+The loader combines defaults and optional overrides by individual key. Nested tables merge recursively; arrays (including the explicit provider order) and scalar values replace their defaults. The separate secrets file is required. Unknown common settings, invalid values and missing required keys are rejected before the service starts. Changes require a restart.
+
+Both initial providers are disabled by default, with a weight of 1 and no positive monthly limit assigned. Enable a provider by supplying a positive limit in `config.toml` and its API key in `secrets.toml`. A zero limit is permitted only while a provider is disabled. The enabled providers must occur exactly once in the configured order. Disabled providers may be omitted from that order.
+
+For example, to enable Tavily and listen on an explicit network address:
+
+```toml
+[server]
+host = "0.0.0.0"
+
+[providers.tavily]
+enabled = true
+monthly_limit = 1000
+```
+
+Copy `secrets.example.toml` to `secrets.toml`, set the bridge API key and a key for each enabled provider, and restrict file access to the service account (for example, mode `0600` on Linux). Real credentials must never be committed or logged. The default failure threshold is three consecutive failures, with a 60-second cooldown; the default bind address is `127.0.0.1:8080`. These settings are configurable.
 
 ## Architecture
 
