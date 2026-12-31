@@ -4,7 +4,7 @@ Lightweight, self-hosted web search API aggregator with configurable load balanc
 
 Open Search Bridge is designed to work with Open WebUI and other HTTP clients without requiring changes to the client. It delegates web searches to existing search APIs; it is not a search engine, a scraper, or a web content loader.
 
-**Status:** Initial development. The Go module, shared provider contract, configuration loader, SQLite quota storage, provider selection strategies, search coordination with failover, the Tavily adapter and focused tests are in place. The HTTP service, Firecrawl adapter and installation instructions are not available yet.
+**Status:** Initial development. The Go module, shared provider contract, configuration loader, SQLite quota storage, provider selection strategies, search coordination with failover, the Tavily and Firecrawl adapters, and focused tests are in place. The HTTP service and installation instructions are not available yet.
 
 ## Planned features
 
@@ -68,6 +68,14 @@ The adapter uses the [Tavily Search API](https://docs.tavily.com/documentation/a
 
 The adapter maps URLs, titles and content snippets to the common result format. It preserves relevance order, skips unusable URLs and treats a nonempty response with no usable URLs as an error. Empty result arrays are successful. HTTP errors, malformed responses and transport failures trigger the existing failover policy. Upstream HTTP status codes are logged without raw response bodies or credentials. Tavily-specific search options beyond basic search are not currently exposed.
 
+### Firecrawl
+
+The adapter uses the [Firecrawl v2 Search API](https://docs.firecrawl.dev/api-reference/endpoint/search) in the Instant lane, requesting web results only. The bridge caps each search at 10 results to stay in the standard two-credit band. Firecrawl supports up to 100 results, but larger requests would increase the credit cost. Page scraping, domain tools and generated highlights are not requested; plain descriptions are used for snippets. Additional result groups are ignored. Queries over the documented 500-character limit are rejected rather than truncated.
+
+Supply a Firecrawl API key to use your account, or explicitly leave `api_key = ""` in the Firecrawl credential table for the documented keyless mode. Keyless limits are shared by public IP and enforced daily by Firecrawl; the bridge's monthly request limit does not replace those limits. No automatic change from authenticated to keyless mode occurs on failure.
+
+The adapter applies the same normalization, empty-result, bounded-response and sequential failover policies as Tavily. Firecrawl's HTTP status codes (including 402 for insufficient credits and 429 for rate limits) are recorded safely. No external credit or quota API is queried.
+
 ## Configuration
 
 Configuration is loaded from the following files:
@@ -79,9 +87,9 @@ Configuration is loaded from the following files:
 | `secrets.example.toml` | Yes | Placeholder credential example. |
 | `secrets.toml` | No | Bridge and provider credentials. |
 
-The loader combines defaults and optional overrides by individual key. Nested tables merge recursively; arrays (including the explicit provider order) and scalar values replace their defaults. The separate secrets file is required. Unknown common settings, invalid values and missing required keys are rejected before the service starts. Changes require a restart.
+The loader combines defaults and optional overrides by individual key. Nested tables merge recursively; arrays (including the explicit provider order) and scalar values replace their defaults. The separate secrets file is required. Unknown common settings, invalid values and missing credential tables are rejected during configuration loading. Enabled adapters validate their specific credential requirements during startup. Changes require a restart.
 
-Both initial providers are disabled by default, with a weight of 1 and no positive monthly limit assigned. Enable a provider by supplying a positive limit in `config.toml` and its API key in `secrets.toml`. A zero limit is permitted only while a provider is disabled. The enabled providers must occur exactly once in the configured order. Disabled providers may be omitted from that order.
+Both initial providers are disabled by default, with a weight of 1 and no positive monthly limit assigned. Enable a provider by supplying a positive limit in `config.toml` and a credential table in `secrets.toml`. The adapter determines whether a nonempty key is required. A zero limit is permitted only while a provider is disabled. The enabled providers must occur exactly once in the configured order. Disabled providers may be omitted from that order.
 
 For example, to enable Tavily and listen on an explicit network address:
 
@@ -94,7 +102,7 @@ enabled = true
 monthly_limit = 1000
 ```
 
-Copy `secrets.example.toml` to `secrets.toml`, set the bridge API key and a key for each enabled provider, and restrict file access to the service account (for example, mode `0600` on Linux). Real credentials must never be committed or logged. The default failure threshold is three consecutive failures, with a 60-second cooldown and a 30-second timeout per provider attempt; the default bind address is `127.0.0.1:8080`. These settings are configurable. The database path is a persistent filesystem path; relative paths resolve against the directory containing `config.default.toml`. SQLite creates new database files with owner-only permissions and rejects existing database directories writable by group or others.
+Copy `secrets.example.toml` to `secrets.toml`, set the bridge API key and the credentials for each enabled provider (Tavily requires a nonempty key; Firecrawl also accepts an empty key for keyless mode), and restrict file access to the service account (for example, mode `0600` on Linux). Real credentials must never be committed or logged. The default failure threshold is three consecutive failures, with a 60-second cooldown and a 30-second timeout per provider attempt; the default bind address is `127.0.0.1:8080`. These settings are configurable. The database path is a persistent filesystem path; relative paths resolve against the directory containing `config.default.toml`. SQLite creates new database files with owner-only permissions and rejects existing database directories writable by group or others.
 
 ## Architecture
 

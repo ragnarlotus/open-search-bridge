@@ -77,8 +77,16 @@ func (c Config) validate(secrets Secrets) error {
 		if !ordered[name] {
 			return fmt.Errorf("balancer.order: enabled provider %q is missing", name)
 		}
-		if strings.TrimSpace(secrets.Providers[name].APIKey) == "" {
-			return fmt.Errorf("secrets.providers.%s.api_key: required when enabled", name)
+		credential, ok := secrets.Providers[name]
+		if !ok {
+			return fmt.Errorf("secrets.providers.%s.api_key: credential table required when enabled", name)
+		}
+		// Whether an empty key is supported depends on the provider.
+		// The enabled adapter validates that requirement at startup.
+		if strings.IndexFunc(credential.APIKey, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.IsControl(r)
+		}) >= 0 {
+			return fmt.Errorf("secrets.providers.%s.api_key: must not contain whitespace or control characters", name)
 		}
 	}
 
