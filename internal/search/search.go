@@ -142,8 +142,12 @@ func (s *Service) Search(ctx context.Context, query string, count int) ([]provid
 
 		// Provider errors may include credentials or response bodies.
 		// Record only safe diagnostic fields at the coordination boundary.
-		s.logger.Warn("provider search failed", "provider", entry.name,
-			"timeout", errors.Is(err, context.DeadlineExceeded), "attempt", attempts)
+		attributes := []any{"provider", entry.name, "timeout", errors.Is(err, context.DeadlineExceeded), "attempt", attempts}
+		var statusErr *providers.HTTPStatusError
+		if errors.As(err, &statusErr) && statusErr != nil {
+			attributes = append(attributes, "http_status", statusErr.StatusCode)
+		}
+		s.logger.Warn("provider search failed", attributes...)
 	}
 }
 
