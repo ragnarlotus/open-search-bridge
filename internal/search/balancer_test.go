@@ -14,6 +14,8 @@ type simulatedProvider struct {
 	name string
 }
 
+func (simulatedProvider) ValidateSearch(_ string, _ int) error { return nil }
+
 func (p simulatedProvider) Search(_ context.Context, _ string, _ int) ([]providers.Result, error) {
 	return []providers.Result{{Link: "https://example.com/" + p.name}}, nil
 }

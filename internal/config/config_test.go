@@ -43,7 +43,7 @@ func TestLoadDefaultsWithoutOverrides(t *testing.T) {
 	}
 	for _, name := range []string{"tavily", "firecrawl"} {
 		provider, ok := cfg.Providers[name]
-		if !ok || provider.Enabled || provider.Weight != 1 || provider.MonthlyLimit != 0 || provider.MonthlyResetDay != 1 {
+		if !ok || provider.Adapter != name || provider.Enabled || provider.Weight != 1 || provider.MonthlyLimit != 0 || provider.MonthlyResetDay != 1 {
 			t.Errorf("unexpected provider defaults for %s: %+v", name, provider)
 		}
 	}
@@ -105,6 +105,7 @@ func TestLoadRejectsInvalidConfiguration(t *testing.T) {
 		{"invalid cooldown", "[balancer]\ncooldown_seconds = 0", bridgeSecret, "balancer.cooldown_seconds"},
 		{"invalid timeout", "[balancer]\nprovider_timeout_seconds = 0", bridgeSecret, "balancer.provider_timeout_seconds"},
 		{"invalid reset day", "[providers.tavily]\nmonthly_reset_day = 32", bridgeSecret, "monthly_reset_day"},
+		{"missing adapter", "[providers.tavily]\nadapter = \"\"", bridgeSecret, "providers.tavily.adapter"},
 		{"invalid weight", "[providers.tavily]\nweight = 0", bridgeSecret, "providers.tavily.weight"},
 		{"negative quota", "[providers.tavily]\nmonthly_limit = -1", bridgeSecret, "monthly_limit"},
 		{"enabled without quota", "[providers.tavily]\nenabled = true", bridgeSecret, "monthly_limit"},
@@ -162,5 +163,47 @@ api_key = ""
 	}
 	if credential, ok := credentials.Providers["firecrawl"]; !ok || credential.APIKey != "" {
 		t.Fatal("explicit empty credential was not retained")
+	}
+}
+
+func TestLoadMultipleInstancesOfSameAdapter(t *testing.T) {
+	cfg, credentials, err := loadTestConfig(t, `[balancer]
+order = ["firecrawl-keyless", "firecrawl-account"]
+
+[providers.firecrawl-keyless]
+adapter = "firecrawl"
+enabled = true
+weight = 1
+monthly_limit = 250
+monthly_reset_day = 1
+
+[providers.firecrawl-account]
+adapter = "firecrawl"
+enabled = true
+weight = 4
+monthly_limit = 1000
+monthly_reset_day = 15
+`, bridgeSecret+`
+[providers.firecrawl-keyless]
+api_key = ""
+
+[providers.firecrawl-account]
+api_key = "account-test-key"
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyless := cfg.Providers["firecrawl-keyless"]
+	account := cfg.Providers["firecrawl-account"]
+	if !keyless.Enabled || !account.Enabled || keyless.Adapter != "firecrawl" || account.Adapter != "firecrawl" ||
+		keyless.MonthlyLimit != 250 || account.MonthlyLimit != 1000 || keyless.Weight != 1 || account.Weight != 4 ||
+		keyless.MonthlyResetDay != 1 || account.MonthlyResetDay != 15 {
+		t.Fatalf("unexpected instance configuration: %+v, %+v", keyless, account)
+	}
+	if credentials.Providers["firecrawl-keyless"].APIKey != "" || credentials.Providers["firecrawl-account"].APIKey != "account-test-key" {
+		t.Fatal("instance credentials were not kept separate")
+	}
+	if cfg.Providers["firecrawl"].Enabled || cfg.Providers["tavily"].Enabled {
+		t.Fatal("adding instances enabled shipped defaults")
 	}
 }

@@ -110,23 +110,25 @@ func run(ctx context.Context, args []string, output io.Writer) (runErr error) {
 	return serveHTTP(ctx, listener, handler, logger, shutdownTimeout)
 }
 
-// registerProviders is the explicit composition point for concrete adapters.
-// Adding a provider does not require changes to the search coordinator.
+// registerProviders constructs an independent adapter for each enabled
+// configured instance. Instance names own credentials, quotas and health;
+// the adapter type selects the shared implementation.
 func registerProviders(cfg config.Config, secrets config.Secrets) (map[string]providers.Provider, error) {
 	registered := make(map[string]providers.Provider)
 	for _, name := range cfg.Balancer.Order {
-		if !cfg.Providers[name].Enabled {
+		settings := cfg.Providers[name]
+		if !settings.Enabled {
 			continue
 		}
 		var adapter providers.Provider
 		var err error
-		switch name {
+		switch settings.Adapter {
 		case "tavily":
 			adapter, err = tavily.New(secrets.Providers[name].APIKey)
 		case "firecrawl":
 			adapter, err = firecrawl.New(secrets.Providers[name].APIKey)
 		default:
-			return nil, fmt.Errorf("enabled provider %q has no registered adapter", name)
+			return nil, fmt.Errorf("enabled provider %q has no registered adapter %q", name, settings.Adapter)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("initialize provider %q: %w", name, err)

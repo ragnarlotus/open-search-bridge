@@ -19,6 +19,8 @@ import (
 
 type providerFunc func(context.Context, string, int) ([]providers.Result, error)
 
+func (providerFunc) ValidateSearch(_ string, _ int) error { return nil }
+
 func (f providerFunc) Search(ctx context.Context, query string, count int) ([]providers.Result, error) {
 	return f(ctx, query, count)
 }
@@ -336,4 +338,118 @@ func TestSearchLogsHTTPStatusWithoutRawError(t *testing.T) {
 	if strings.Contains(logs.String(), "sensitive-error-marker") {
 		t.Error("logs contain raw provider error")
 	}
+}
+
+type validatedProvider struct {
+	providerFunc
+	validate func(string, int) error
+}
+
+func (p validatedProvider) ValidateSearch(query string, count int) error {
+	return p.validate(query, count)
+}
+
+func TestUnsupportedSearchSkipsInstanceWithoutQuotaOrHealthPenalty(t *testing.T) {
+	cfg := searchTestConfig()
+	cfg.Balancer.FailureThreshold = 1
+	cfg.Providers["a"] = config.ProviderConfig{Adapter: "simulated", Enabled: true, Weight: 1, MonthlyLimit: 2, MonthlyResetDay: 1}
+	cfg.Providers["b"] = config.ProviderConfig{Adapter: "simulated", Enabled: true, Weight: 1, MonthlyLimit: 2, MonthlyResetDay: 1}
+
+	firstCalls := 0
+	s := makeSearchService(t, cfg, map[string]providers.Provider{
+		"a": validatedProvider{
+			providerFunc: func(ctx context.Context, query string, count int) ([]providers.Result, error) {
+				firstCalls++
+				return simulatedProvider{name: "a"}.Search(ctx, query, count)
+			},
+			validate: func(query string, _ int) error {
+				if len(query) > 5 {
+					return errors.New("simulated input restriction")
+				}
+				return nil
+			},
+		},
+		"b": validatedProvider{
+			providerFunc: simulatedProvider{name: "b"}.Search,
+			validate:     func(string, int) error { return nil },
+		},
+	})
+
+	for i := 0; i < 2; i++ {
+		results, err := s.Search(context.Background(), "longer", 1)
+		if err != nil || len(results) != 1 || results[0].Link != "https://example.com/b" {
+			t.Fatalf("expected compatible instance response: %v, %v", results, err)
+		}
+	}
+	if _, err := s.Search(context.Background(), "longer", 1); !errors.Is(err, ErrNoProviderAvailable) {
+		t.Fatalf("expected compatible instance quota exhaustion; got %v", err)
+	}
+	if firstCalls != 0 {
+		t.Fatalf("incompatible instance was invoked %d times", firstCalls)
+	}
+	expectUsage(t, s, "a", "2026-12", 0)
+	expectUsage(t, s, "b", "2026-12", 2)
+	if _, available := s.admit("a", s.now()); !available {
+		t.Fatal("unsupported search blocked an instance")
+	}
+	expectSearch(t, s, "a")
+	expectUsage(t, s, "a", "2026-12", 1)
+}
+
+func TestAllInstancesRejectSearchBeforeReservation(t *testing.T) {
+	reject := validatedProvider{
+		providerFunc: func(context.Context, string, int) ([]providers.Result, error) {
+			t.Error("unsupported request invoked adapter")
+			return nil, errors.New("unexpected invocation")
+		},
+		validate: func(string, int) error { return errors.New("unsupported input") },
+	}
+	s := makeSearchService(t, searchTestConfig(), map[string]providers.Provider{"a": reject, "b": reject})
+	if _, err := s.Search(context.Background(), "query", 1); !errors.Is(err, ErrInvalidSearch) {
+		t.Fatalf("expected invalid search when no instance supports it; got %v", err)
+	}
+	for _, name := range []string{"a", "b"} {
+		expectUsage(t, s, name, "2026-12", 0)
+		if _, available := s.admit(name, s.now()); !available {
+			t.Fatalf("instance %s was blocked", name)
+		}
+	}
+}
+
+func TestInstancesOfSameAdapterHaveIndependentQuotaAndHealth(t *testing.T) {
+	cfg := searchTestConfig()
+	cfg.Balancer.FailureThreshold = 1
+	cfg.Providers["a"] = config.ProviderConfig{Adapter: "simulated", Enabled: true, Weight: 1, MonthlyLimit: 2, MonthlyResetDay: 1}
+	cfg.Providers["b"] = config.ProviderConfig{Adapter: "simulated", Enabled: true, Weight: 1, MonthlyLimit: 1, MonthlyResetDay: 1}
+	failing := true
+	s := makeSearchService(t, cfg, map[string]providers.Provider{
+		"a": providerFunc(func(ctx context.Context, query string, count int) ([]providers.Result, error) {
+			if failing {
+				return nil, errors.New("simulated instance failure")
+			}
+			return simulatedProvider{name: "a"}.Search(ctx, query, count)
+		}),
+		"b": providerFunc(simulatedProvider{name: "b"}.Search),
+	})
+	now := s.now()
+	s.now = func() time.Time { return now }
+
+	expectSearch(t, s, "b")
+	expectUsage(t, s, "a", "2026-12", 1)
+	expectUsage(t, s, "b", "2026-12", 1)
+	if _, available := s.admit("a", now); available {
+		t.Fatal("failing instance was not blocked")
+	}
+	if _, available := s.admit("b", now); !available {
+		t.Fatal("failure blocked a different instance of the same adapter")
+	}
+	if _, err := s.Search(context.Background(), "query", 1); !errors.Is(err, ErrNoProviderAvailable) {
+		t.Fatalf("expected blocked and exhausted instances to be unavailable; got %v", err)
+	}
+
+	now = now.Add(60 * time.Second)
+	failing = false
+	expectSearch(t, s, "a")
+	expectUsage(t, s, "a", "2026-12", 2)
+	expectUsage(t, s, "b", "2026-12", 1)
 }

@@ -15,6 +15,11 @@ type Result struct {
 
 // Provider executes a search using a single search API.
 type Provider interface {
+	// ValidateSearch checks whether this instance supports the request.
+	// It must be safe for concurrent calls and must not perform I/O or
+	// mutate state. An error excludes the instance for this request only.
+	ValidateSearch(query string, count int) error
+
 	// Search returns normalized results or an error. A successful search may
 	// return no results. The context carries cancellation and the deadline.
 	Search(ctx context.Context, query string, count int) ([]Result, error)

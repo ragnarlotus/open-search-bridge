@@ -79,15 +79,23 @@ type searchResult struct {
 	Description *string `json:"description"`
 }
 
+// ValidateSearch checks locally whether the adapter can handle a request.
+func (c *Client) ValidateSearch(query string, count int) error {
+	if strings.TrimSpace(query) == "" || count <= 0 {
+		return errors.New("firecrawl: query must not be blank and count must be positive")
+	}
+	if utf8.RuneCountInString(query) > maxQueryLength {
+		return errors.New("firecrawl: query exceeds the maximum length")
+	}
+	return nil
+}
+
 // Search makes at most one Firecrawl Instant search request. Cap the
 // requested count at ten to stay within the two-credit search band.
 // Do not request page scraping, paid sources or supplemental data tools.
 func (c *Client) Search(ctx context.Context, query string, count int) ([]providers.Result, error) {
-	if strings.TrimSpace(query) == "" || count <= 0 {
-		return nil, errors.New("firecrawl: query must not be blank and count must be positive")
-	}
-	if utf8.RuneCountInString(query) > maxQueryLength {
-		return nil, errors.New("firecrawl: query exceeds the maximum length")
+	if err := c.ValidateSearch(query, count); err != nil {
+		return nil, err
 	}
 
 	limit := min(count, maxResults)

@@ -8,7 +8,7 @@ Open Search Bridge is designed to work with Open WebUI and other HTTP clients wi
 
 ## Features
 
-- Independent provider adapters, initially Tavily and Firecrawl.
+- Independent provider adapters, initially Tavily and Firecrawl, with multiple separately configured instances of each adapter.
 - Configurable provider activation, ordering, weights and monthly request limits.
 - Local, persistent quota accounting and automatic monthly quota renewal.
 - Sequential failover and configurable temporary blocking after consecutive failures.
@@ -75,7 +75,7 @@ Errors return an HTTP status and a small JSON object with an application-owned e
 
 | HTTP status | Error code | Meaning |
 | --- | --- | --- |
-| 400 | `invalid-request` | Invalid JSON or search parameters. |
+| 400 | `invalid-request` | Invalid JSON or search parameters, or no enabled instance supports the request. |
 | 401 | `unauthorized` | Missing or invalid bridge Bearer token. |
 | 404 | `not-found` | Unknown path. |
 | 405 | `method-not-allowed` | Search requires POST. |
@@ -90,7 +90,7 @@ Open WebUI v0.14.3 treats non-success HTTP responses as empty search results in 
 
 ## Search behavior
 
-The bridge selects one eligible provider per search. A provider must be enabled, within its quota and not temporarily blocked. On failure, it tries another eligible provider; each provider can be attempted at most once for the same search. A successful response with no results is not a failure. No periodic provider probes or concurrent fan-out are planned.
+The bridge selects one eligible provider instance per search. An instance must be enabled, within its quota, not temporarily blocked and able to handle the request according to its adapter's local validation. Unsupported requests do not reserve quota or count as failures for that instance. If enabled instances exist but none supports the request, the bridge returns HTTP 400. If compatible instances are blocked or exhausted, HTTP 503 applies before any attempt. On failure, it tries another eligible instance; each instance can be attempted at most once for the same search, even if several instances use the same adapter. A successful response with no results is not a failure. No periodic provider probes or concurrent fan-out are planned.
 
 ### Distribution strategies
 
@@ -102,7 +102,7 @@ The bridge selects one eligible provider per search. A provider must be enabled,
 
 Ordering is explicit, and weights are independent of monthly limits. The default weight is 1. The balancer retains selection state across requests, excludes unavailable providers and uses configured order to resolve weighted ties. Smooth weighted scores restart when the eligible set changes so unavailable providers do not accumulate selection credit.
 
-The SQLite storage records usage per provider and period across restarts. Each new period starts with zero recorded usage without a scheduled reset job; previous periods remain available for diagnostics. The storage supports atomic quota reservations that cannot exceed the configured limit under concurrent requests. Each admitted provider attempt reserves one local request before invoking the adapter, including failed attempts, timeouts and cancellations after reservation. These are local request counts, not a conversion to provider credits. Each provider has a configurable monthly reset day (1–31, default 1) at midnight UTC; shorter months use their last day. Provider errors trigger failover and count toward temporary blocking. A successful response resets the failure streak. Client cancellation stops failover without penalizing the provider. The existing failure policy is shared by adapters; their API-specific error details are handled individually.
+The SQLite storage records usage per provider and period across restarts. Each new period starts with zero recorded usage without a scheduled reset job; previous periods remain available for diagnostics. The storage supports atomic quota reservations that cannot exceed the configured limit under concurrent requests. Each admitted provider instance attempt reserves one local request after local request validation and before invoking the adapter, including failed attempts, timeouts and cancellations after reservation. These are local request counts, not a conversion to provider credits. Each instance has a configurable monthly reset day (1–31, default 1) at midnight UTC; shorter months use their last day. Provider errors trigger failover and count toward temporary blocking. A successful response resets the failure streak. Client cancellation stops failover without penalizing the provider. The existing failure policy is shared by adapters; their API-specific error details are handled individually.
 
 ### Tavily
 
@@ -112,7 +112,7 @@ The adapter maps URLs, titles and content snippets to the common result format. 
 
 ### Firecrawl
 
-The adapter uses the [Firecrawl v2 Search API](https://docs.firecrawl.dev/api-reference/endpoint/search) in the Instant lane, requesting web results only. The bridge caps each search at 10 results to stay in the standard two-credit band. Firecrawl supports up to 100 results, but larger requests would increase the credit cost. Page scraping, domain tools and generated highlights are not requested; plain descriptions are used for snippets. Additional result groups are ignored. Queries over the documented 500-character limit are rejected rather than truncated.
+The adapter uses the [Firecrawl v2 Search API](https://docs.firecrawl.dev/api-reference/endpoint/search) in the Instant lane, requesting web results only. The bridge caps each search at 10 results to stay in the standard two-credit band. Firecrawl supports up to 100 results, but larger requests would increase the credit cost. Page scraping, domain tools and generated highlights are not requested; plain descriptions are used for snippets. Additional result groups are ignored. Queries over the documented 500-character limit are rejected rather than truncated. Such queries exclude Firecrawl instances for that request before reserving quota or updating failure state.
 
 Supply a Firecrawl API key to use your account, or explicitly leave `api_key = ""` in the Firecrawl credential table for the documented keyless mode. Keyless limits are shared by public IP and enforced daily by Firecrawl; the bridge's monthly request limit does not replace those limits. No automatic change from authenticated to keyless mode occurs on failure.
 
@@ -131,7 +131,7 @@ Configuration is loaded from the following files:
 
 The loader combines defaults and optional overrides by individual key. Nested tables merge recursively; arrays (including the explicit provider order) and scalar values replace their defaults. The separate secrets file is required. Unknown common settings, invalid values and missing credential tables are rejected during configuration loading. Enabled adapters validate their specific credential requirements during startup. Changes require a restart.
 
-Both initial providers are disabled by default, with a weight of 1 and no positive monthly limit assigned. Enable a provider by supplying a positive limit in `config.toml` and a credential table in `secrets.toml`. The adapter determines whether a nonempty key is required. A zero limit is permitted only while a provider is disabled. The enabled providers must occur exactly once in the configured order. Disabled providers may be omitted from that order.
+The shipped configuration contains two disabled instances, `tavily` and `firecrawl`, with explicit `adapter` values, a weight of 1 and no positive monthly limit assigned. Enable a provider by supplying a positive limit in `config.toml` and a credential table in `secrets.toml`. The adapter determines whether a nonempty key is required. A zero limit is permitted only while a provider is disabled. The enabled instance names must occur exactly once in the configured order. Disabled instances may be omitted from that order.
 
 For example, to enable Tavily and listen on an explicit network address:
 
@@ -143,6 +143,41 @@ host = "0.0.0.0"
 enabled = true
 monthly_limit = 1000
 ```
+
+### Multiple instances of the same adapter
+
+The instance name (the key under `providers`) identifies its configuration, credentials, quota, health state and position in the balancer order. The `adapter` setting selects the compiled implementation. The shipped instance names remain unchanged; their settings can be overridden individually. For a new instance, explicitly supply its adapter, activation, weight, monthly limit and reset day. For example, an administrator could add two Firecrawl instances in `config.toml`:
+
+```toml
+[balancer]
+order = ["firecrawl-keyless", "firecrawl-account"]
+
+[providers.firecrawl-keyless]
+adapter = "firecrawl"
+enabled = true
+monthly_limit = 250
+monthly_reset_day = 1
+weight = 1
+
+[providers.firecrawl-account]
+adapter = "firecrawl"
+enabled = true
+monthly_limit = 1000
+monthly_reset_day = 1
+weight = 4
+```
+
+Add credential tables with the same instance names to `secrets.toml`, retaining the bridge key in `[server]`:
+
+```toml
+[providers.firecrawl-keyless]
+api_key = ""
+
+[providers.firecrawl-account]
+api_key = "YOUR_API_KEY"
+```
+
+These monthly limits are illustrative local request budgets, not provider plan limits. The instance name is the persistent quota identity: renaming it creates a separate local counter. Distinct instances may still share an upstream account or IP-based limit; configure their combined local budgets accordingly because the bridge does not detect or consolidate shared upstream quotas. Authentication and the adapter's own supported request restrictions apply independently to each configured instance.
 
 Copy `secrets.example.toml` to `secrets.toml`, set the bridge API key and the credentials for each enabled provider (Tavily requires a nonempty key; Firecrawl also accepts an empty key for keyless mode), and restrict file access to the service account (for example, mode `0600` on Linux). Real credentials must never be committed or logged. The default failure threshold is three consecutive failures, with a 60-second cooldown and a 30-second timeout per provider attempt; the default bind address is `127.0.0.1:8080`. These settings are configurable. The database path is a persistent filesystem path; relative paths resolve against the directory containing `config.default.toml`. SQLite creates new database files with owner-only permissions and rejects existing database directories writable by group or others.
 

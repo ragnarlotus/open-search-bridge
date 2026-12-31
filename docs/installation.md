@@ -168,7 +168,7 @@ enabled = true
 monthly_limit = 50
 ~~~
 
-These are example limits, not values retrieved from provider accounts. One local quota reservation is one admitted attempt; standard Tavily basic searches cost one credit, and Firecrawl Instant searches in the adapter's results band cost two credits. Choose limits according to available credits, other usage and the applicable reset day.
+These are example limits, not values retrieved from provider accounts. The default entries use the shipped adapter types. To add other instances of an existing adapter with independent credentials and budgets, see the [multiple-instance configuration example](../README.md#multiple-instances-of-the-same-adapter). One local quota reservation is one admitted attempt; standard Tavily basic searches cost one credit, and Firecrawl Instant searches in the adapter's results band cost two credits. Choose limits according to available credits, other usage and the applicable reset day.
 
 If Open WebUI is running on another machine or container, set `server.host` to an address reachable from Open WebUI, for example:
 

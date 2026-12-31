@@ -43,29 +43,33 @@ func TestRunRejectsMissingConfiguration(t *testing.T) {
 
 func TestRegisterEnabledAdaptersOnly(t *testing.T) {
 	cfg := config.Config{
-		Balancer: config.BalancerConfig{Order: []string{"tavily", "firecrawl", "disabled"}},
+		Balancer: config.BalancerConfig{Order: []string{"tavily", "firecrawl-keyless", "firecrawl-account", "disabled"}},
 		Providers: map[string]config.ProviderConfig{
-			"tavily":    {Enabled: true},
-			"firecrawl": {Enabled: true},
-			"disabled":  {Enabled: false},
+			"tavily":            {Adapter: "tavily", Enabled: true},
+			"firecrawl-keyless": {Adapter: "firecrawl", Enabled: true},
+			"firecrawl-account": {Adapter: "firecrawl", Enabled: true},
+			"disabled":          {Adapter: "unknown", Enabled: false},
 		},
 	}
 	secrets := config.Secrets{Providers: map[string]config.Credential{
-		"tavily":    {APIKey: "tvly-test-only"},
-		"firecrawl": {APIKey: ""},
+		"tavily":            {APIKey: "tvly-test-only"},
+		"firecrawl-keyless": {APIKey: ""},
+		"firecrawl-account": {APIKey: "fc-test-only"},
 	}}
 	registered, err := registerProviders(cfg, secrets)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(registered) != 2 {
-		t.Fatalf("expected two registered adapters; got %d", len(registered))
+	if len(registered) != 3 {
+		t.Fatalf("expected three registered instances; got %d", len(registered))
 	}
 	if _, ok := registered["tavily"].(*tavily.Client); !ok {
 		t.Error("Tavily adapter was not registered")
 	}
-	if _, ok := registered["firecrawl"].(*firecrawl.Client); !ok {
-		t.Error("Firecrawl keyless adapter was not registered")
+	keyless, keylessOK := registered["firecrawl-keyless"].(*firecrawl.Client)
+	account, accountOK := registered["firecrawl-account"].(*firecrawl.Client)
+	if !keylessOK || !accountOK || keyless == account {
+		t.Fatal("expected independent Firecrawl instances")
 	}
 
 	secrets.Providers["tavily"] = config.Credential{}
@@ -73,7 +77,7 @@ func TestRegisterEnabledAdaptersOnly(t *testing.T) {
 		t.Fatalf("expected missing Tavily credential error; got %v", err)
 	}
 	cfg.Providers["tavily"] = config.ProviderConfig{}
-	cfg.Providers["disabled"] = config.ProviderConfig{Enabled: true}
+	cfg.Providers["disabled"] = config.ProviderConfig{Adapter: "unknown", Enabled: true}
 	if _, err := registerProviders(cfg, secrets); err == nil || !strings.Contains(err.Error(), "no registered adapter") {
 		t.Fatalf("expected unknown enabled provider error; got %v", err)
 	}

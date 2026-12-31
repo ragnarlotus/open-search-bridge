@@ -25,6 +25,8 @@ const testAPIKey = "bridge-test-only"
 
 type searchFunc func(context.Context, string, int) ([]providers.Result, error)
 
+func (searchFunc) ValidateSearch(_ string, _ int) error { return nil }
+
 func (f searchFunc) Search(ctx context.Context, query string, count int) ([]providers.Result, error) {
 	return f(ctx, query, count)
 }

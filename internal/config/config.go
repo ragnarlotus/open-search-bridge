@@ -40,11 +40,13 @@ type LoggingConfig struct {
 	Level string `toml:"level"`
 }
 
+// ProviderConfig describes a named instance of a provider adapter.
 type ProviderConfig struct {
-	Enabled         bool  `toml:"enabled"`
-	Weight          int64 `toml:"weight"`
-	MonthlyLimit    int64 `toml:"monthly_limit"`
-	MonthlyResetDay int   `toml:"monthly_reset_day"`
+	Adapter         string `toml:"adapter"`
+	Enabled         bool   `toml:"enabled"`
+	Weight          int64  `toml:"weight"`
+	MonthlyLimit    int64  `toml:"monthly_limit"`
+	MonthlyResetDay int    `toml:"monthly_reset_day"`
 }
 
 type Secrets struct {

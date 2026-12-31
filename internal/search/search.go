@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	ErrInvalidSearch       = errors.New("query must not be blank and count must be positive")
+	ErrInvalidSearch       = errors.New("invalid or unsupported search request")
 	ErrNoProviderAvailable = errors.New("no search provider available")
 	ErrSearchFailed        = errors.New("all attempted search providers failed")
 )
@@ -70,7 +70,26 @@ func (s *Service) Search(ctx context.Context, query string, count int) ([]provid
 		return nil, ErrInvalidSearch
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// Check request-specific restrictions before selection or quota
+	// reservation. A locally unsupported request is not a provider failure.
 	excluded := make(map[string]bool, len(s.balancer.entries))
+	for _, entry := range s.balancer.entries {
+		if err := entry.adapter.ValidateSearch(query, count); err != nil {
+			excluded[entry.name] = true
+			s.logger.Debug("provider does not support search request", "provider", entry.name)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(s.balancer.entries) > 0 && len(excluded) == len(s.balancer.entries) {
+		return nil, ErrInvalidSearch
+	}
+
 	attempts := 0
 	for {
 		if err := ctx.Err(); err != nil {
