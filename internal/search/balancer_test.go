@@ -21,14 +21,17 @@ func (p simulatedProvider) Search(_ context.Context, _ string, _ int) ([]provide
 func testBalancerConfig(strategy string) (config.Config, map[string]providers.Provider) {
 	cfg := config.Config{
 		Balancer: config.BalancerConfig{
-			Strategy: strategy,
-			Order:    []string{"a", "b", "c", "disabled"},
+			Strategy:               strategy,
+			Order:                  []string{"a", "b", "c", "disabled"},
+			FailureThreshold:       3,
+			CooldownSeconds:        60,
+			ProviderTimeoutSeconds: 30,
 		},
 		Providers: map[string]config.ProviderConfig{
-			"a":        {Enabled: true, Weight: 3, MonthlyLimit: 100},
-			"b":        {Enabled: true, Weight: 2, MonthlyLimit: 100},
-			"c":        {Enabled: true, Weight: 1, MonthlyLimit: 100},
-			"disabled": {Enabled: false, Weight: 1},
+			"a":        {Enabled: true, Weight: 3, MonthlyLimit: 100, MonthlyResetDay: 1},
+			"b":        {Enabled: true, Weight: 2, MonthlyLimit: 100, MonthlyResetDay: 1},
+			"c":        {Enabled: true, Weight: 1, MonthlyLimit: 100, MonthlyResetDay: 1},
+			"disabled": {Enabled: false, Weight: 1, MonthlyResetDay: 1},
 		},
 	}
 	registered := map[string]providers.Provider{

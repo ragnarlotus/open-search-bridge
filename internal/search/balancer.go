@@ -11,10 +11,11 @@ import (
 )
 
 type providerEntry struct {
-	name         string
-	adapter      providers.Provider
-	weight       int64
-	monthlyLimit int64
+	name            string
+	adapter         providers.Provider
+	weight          int64
+	monthlyLimit    int64
+	monthlyResetDay int
 }
 
 // balancer owns selection state for the immutable, ordered set of enabled
@@ -63,10 +64,11 @@ func newBalancer(cfg config.Config, registered map[string]providers.Provider) (*
 			totalWeight += settings.Weight
 		}
 		b.entries = append(b.entries, providerEntry{
-			name:         name,
-			adapter:      adapter,
-			weight:       settings.Weight,
-			monthlyLimit: settings.MonthlyLimit,
+			name:            name,
+			adapter:         adapter,
+			weight:          settings.Weight,
+			monthlyLimit:    settings.MonthlyLimit,
+			monthlyResetDay: settings.MonthlyResetDay,
 		})
 	}
 	if b.strategy == "smooth-weighted-round-robin" {

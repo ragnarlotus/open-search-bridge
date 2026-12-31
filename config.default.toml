@@ -8,6 +8,7 @@ strategy = "round-robin"
 order = ["tavily", "firecrawl"]
 failure_threshold = 3
 cooldown_seconds = 60
+provider_timeout_seconds = 30
 
 [database]
 path = "open-search-bridge.db"
@@ -20,8 +21,10 @@ enabled = false
 weight = 1
 # A positive monthly limit is required when the provider is enabled.
 monthly_limit = 0
+monthly_reset_day = 1
 
 [providers.firecrawl]
 enabled = false
 weight = 1
 monthly_limit = 0
+monthly_reset_day = 1

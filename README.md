@@ -4,7 +4,7 @@ Lightweight, self-hosted web search API aggregator with configurable load balanc
 
 Open Search Bridge is designed to work with Open WebUI and other HTTP clients without requiring changes to the client. It delegates web searches to existing search APIs; it is not a search engine, a scraper, or a web content loader.
 
-**Status:** Initial development. The Go module, shared provider contract, configuration loader, SQLite quota storage, provider selection strategies and focused tests are in place. The service, provider adapters and installation instructions are not available yet.
+**Status:** Initial development. The Go module, shared provider contract, configuration loader, SQLite quota storage, provider selection strategies, search coordination with failover and focused tests are in place. The HTTP service, provider adapters and installation instructions are not available yet.
 
 ## Planned features
 
@@ -58,9 +58,9 @@ The bridge selects one eligible provider per search. A provider must be enabled,
 | `round-robin` | Cycle through eligible providers in the configured order (default). |
 | `smooth-weighted-round-robin` | Distribute requests smoothly according to configured weights. |
 
-Ordering is explicit, and weights are independent of monthly limits. The default weight is 1. The balancer retains selection state across requests, excludes unavailable providers and uses configured order to resolve weighted ties. Smooth weighted scores restart when the eligible set changes so unavailable providers do not accumulate selection credit. Integration with quota reservations and failover is still pending.
+Ordering is explicit, and weights are independent of monthly limits. The default weight is 1. The balancer retains selection state across requests, excludes unavailable providers and uses configured order to resolve weighted ties. Smooth weighted scores restart when the eligible set changes so unavailable providers do not accumulate selection credit.
 
-The SQLite storage records usage per provider and period across restarts. Each new period starts with zero recorded usage without a scheduled reset job; previous periods remain available for diagnostics. The storage supports atomic quota reservations that cannot exceed the configured limit under concurrent requests. Exact provider-specific accounting and error classification will be established during development against the relevant API documentation.
+The SQLite storage records usage per provider and period across restarts. Each new period starts with zero recorded usage without a scheduled reset job; previous periods remain available for diagnostics. The storage supports atomic quota reservations that cannot exceed the configured limit under concurrent requests. Each admitted provider attempt reserves one local request before invoking the adapter, including failed attempts, timeouts and cancellations after reservation. These are local request counts, not a conversion to provider credits. Each provider has a configurable monthly reset day (1–31, default 1) at midnight UTC; shorter months use their last day. Provider errors trigger failover and count toward temporary blocking. A successful response resets the failure streak. Client cancellation stops failover without penalizing the provider. Provider-specific error classification will be verified when implementing the adapters.
 
 ## Configuration
 
@@ -88,7 +88,7 @@ enabled = true
 monthly_limit = 1000
 ```
 
-Copy `secrets.example.toml` to `secrets.toml`, set the bridge API key and a key for each enabled provider, and restrict file access to the service account (for example, mode `0600` on Linux). Real credentials must never be committed or logged. The default failure threshold is three consecutive failures, with a 60-second cooldown; the default bind address is `127.0.0.1:8080`. These settings are configurable. The database path is a persistent filesystem path; relative paths resolve against the directory containing `config.default.toml`. SQLite creates new database files with owner-only permissions and rejects existing database directories writable by group or others.
+Copy `secrets.example.toml` to `secrets.toml`, set the bridge API key and a key for each enabled provider, and restrict file access to the service account (for example, mode `0600` on Linux). Real credentials must never be committed or logged. The default failure threshold is three consecutive failures, with a 60-second cooldown and a 30-second timeout per provider attempt; the default bind address is `127.0.0.1:8080`. These settings are configurable. The database path is a persistent filesystem path; relative paths resolve against the directory containing `config.default.toml`. SQLite creates new database files with owner-only permissions and rejects existing database directories writable by group or others.
 
 ## Architecture
 
