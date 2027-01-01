@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/ragnarlotus/open-search-bridge"
 )
 
 type Config struct {
@@ -58,15 +59,15 @@ type Credential struct {
 	APIKey string `toml:"api_key"`
 }
 
-// Load reads mandatory defaults, optional deployment overrides and mandatory
-// credentials. Tables merge by key, while scalars and arrays replace defaults.
-// Credentials are decoded separately and never merged into Config.
+// Load verifies and reads mandatory defaults, optional deployment overrides
+// and mandatory credentials. Tables merge by key; scalars and arrays replace
+// defaults. Credentials are decoded separately and never merged into Config.
 func Load(defaultPath, overridePath, secretsPath string) (Config, Secrets, error) {
-	defaults, err := loadTable(defaultPath, "default configuration", false)
+	defaults, err := loadDefaults(defaultPath)
 	if err != nil {
 		return Config{}, Secrets{}, err
 	}
-	overrides, err := loadTable(overridePath, "configuration overrides", true)
+	overrides, err := loadOverrides(overridePath)
 	if err != nil {
 		return Config{}, Secrets{}, err
 	}
@@ -95,15 +96,41 @@ func Load(defaultPath, overridePath, secretsPath string) (Config, Secrets, error
 	return cfg, secrets, nil
 }
 
-func loadTable(path, label string, optional bool) (map[string]any, error) {
+// loadDefaults rejects local changes before reading overrides or credentials.
+// Decode the exact bytes that were verified, not a second read of the file.
+func loadDefaults(path string) (map[string]any, error) {
+	const label = "default configuration"
+	const recovery = "restore config.default.toml from the executable's version and move local overrides to config.toml"
+
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w; %s", label, err, recovery)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s must be a regular file, not a symbolic link; %s", label, recovery)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		if optional && errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read %s: %w; %s", label, err, recovery)
+	}
+	if !opensearchbridge.MatchesDefaultConfig(data) {
+		return nil, fmt.Errorf("%s differs from the defaults embedded in this executable; %s", label, recovery)
+	}
+	return decodeTable(data, label)
+}
+
+func loadOverrides(path string) (map[string]any, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("read %s: %w", label, err)
+		return nil, fmt.Errorf("read configuration overrides: %w", err)
 	}
+	return decodeTable(data, "configuration overrides")
+}
 
+func decodeTable(data []byte, label string) (map[string]any, error) {
 	table := make(map[string]any)
 	if _, err := toml.Decode(string(data), &table); err != nil {
 		return nil, configurationError(label, err)

@@ -21,12 +21,14 @@ Application files, configuration and persistent state are kept within `/opt/open
 
 Use the Go version specified in [go.mod](../go.mod). Follow the [official Go installation instructions](https://go.dev/doc/install) if the required toolchain is not already available. Build on a trusted Linux build machine for the target architecture. The build toolchain is not needed on the target if the executable has already been compiled.
 
-Select the intended Git commit or release tag and build from that checkout. Keep the executable, default configuration and service unit from the same version.
+Select the intended Git commit or release tag and build from a clean checkout. Keep the executable, unmodified default configuration and service unit from the same version. The binary embeds the exact bytes of `config.default.toml` at build time; a changed file at build time would become its reference, so verify that the tracked checkout has no local changes before compiling. Git is not required on the deployment target.
 
 ~~~sh
 git clone https://github.com/ragnarlotus/open-search-bridge.git
 cd open-search-bridge
 # Check out the selected release tag or commit before building.
+# The following status command must produce no output before building.
+git status --short --untracked-files=no
 go version
 mkdir -p bin
 CGO_ENABLED=0 go test ./...
@@ -103,7 +105,7 @@ api_key = ""
 api_key = ""
 ~~~
 
-Replace the placeholder before starting the service. Both providers remain disabled by default; this permits testing the endpoint without making any provider requests. Never edit the installed `config.default.toml`.
+Replace the placeholder before starting the service. Both providers remain disabled by default; this permits testing the endpoint without making any provider requests. Never edit the installed `config.default.toml`. The service refuses to start if the file is absent, unreadable, a symbolic link or differs byte for byte from the version embedded in the executable. This includes changes to comments or whitespace. If startup reports an integrity error, review the local changes, move intended overrides to `config.toml` and restore the shipped default file from the exact version used to build the executable. The service does not overwrite or repair any file automatically.
 
 ## 4. Install and start the systemd unit
 

@@ -41,6 +41,26 @@ func TestRunRejectsMissingConfiguration(t *testing.T) {
 	}
 }
 
+func TestRunRejectsModifiedDefaultsBeforeInitialization(t *testing.T) {
+	dir := t.TempDir()
+	defaults, err := os.ReadFile(filepath.Join("..", "..", "config.default.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults = append(defaults, []byte("\n# local edit\n")...)
+	if err := os.WriteFile(filepath.Join(dir, "config.default.toml"), defaults, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The integrity error must take precedence even over missing credentials.
+	err = run(context.Background(), []string{"--config-dir", dir}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "differs from the defaults embedded in this executable") {
+		t.Fatalf("expected integrity error before initialization; got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "open-search-bridge.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("quota database should not have been created: %v", err)
+	}
+}
+
 func TestRegisterEnabledAdaptersOnly(t *testing.T) {
 	cfg := config.Config{
 		Balancer: config.BalancerConfig{Order: []string{"tavily", "firecrawl-keyless", "firecrawl-account", "disabled"}},
