@@ -217,3 +217,79 @@ func TestLoadQuotaProportionalStrategy(t *testing.T) {
 		t.Fatalf("unexpected strategy: %q", cfg.Balancer.Strategy)
 	}
 }
+
+func TestLoadRejectsModifiedDefaults(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "..", "config.default.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := string(source)
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{"changed setting", strings.Replace(original, "port = 8080", "port = 8081", 1)},
+		{"added comment", original + "\n# local edit\n"},
+		{"missing bytes", original[:len(original)-1]},
+		{"empty file", ""},
+		{"invalid TOML", original + "\nprivate-marker = \""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			defaultPath := filepath.Join(dir, "config.default.toml")
+			overridePath := filepath.Join(dir, "config.toml")
+			secretsPath := filepath.Join(dir, "secrets.toml")
+			writeFile(t, defaultPath, tt.content)
+			// Even an override restoring the changed setting cannot bypass
+			// verification of the shipped file.
+			writeFile(t, overridePath, "[server]\nport = 8080\n")
+			writeFile(t, secretsPath, bridgeSecret)
+
+			_, _, err := Load(defaultPath, overridePath, secretsPath)
+			if err == nil || !strings.Contains(err.Error(), "differs from the defaults embedded in this executable") ||
+				!strings.Contains(err.Error(), "config.toml") {
+				t.Fatalf("expected actionable integrity error; got %v", err)
+			}
+			if strings.Contains(err.Error(), "private-marker") {
+				t.Error("integrity error exposed file contents")
+			}
+			data, err := os.ReadFile(defaultPath)
+			if err != nil || string(data) != tt.content {
+				t.Fatalf("modified defaults must not be rewritten: %v", err)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsNonRegularDefaults(t *testing.T) {
+	t.Run("directory", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.default.toml")
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := Load(path, filepath.Join(dir, "config.toml"), filepath.Join(dir, "secrets.toml"))
+		if err == nil || !strings.Contains(err.Error(), "must be a regular file") {
+			t.Fatalf("expected non-regular default configuration error; got %v", err)
+		}
+	})
+
+	t.Run("symbolic link", func(t *testing.T) {
+		source, err := os.ReadFile(filepath.Join("..", "..", "config.default.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		target := filepath.Join(dir, "matching-defaults.toml")
+		writeFile(t, target, string(source))
+		path := filepath.Join(dir, "config.default.toml")
+		if err := os.Symlink(target, path); err != nil {
+			t.Skipf("symbolic links unavailable: %v", err)
+		}
+		_, _, err = Load(path, filepath.Join(dir, "config.toml"), filepath.Join(dir, "secrets.toml"))
+		if err == nil || !strings.Contains(err.Error(), "must be a regular file") {
+			t.Fatalf("expected symbolic link rejection; got %v", err)
+		}
+	})
+}

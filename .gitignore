@@ -1,6 +1,6 @@
 # Deployment-specific configuration and credentials
-/config.toml
-/secrets.toml
+config.toml
+secrets.toml
 
 # Local SQLite databases and sidecar files
 *.db

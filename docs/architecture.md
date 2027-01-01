@@ -30,6 +30,7 @@ open-search-bridge/
 ├── .gitignore
 ├── AGENTS.md
 ├── config.default.toml
+├── defaults.go
 ├── secrets.example.toml
 ├── go.mod
 ├── go.sum
@@ -37,7 +38,7 @@ open-search-bridge/
 └── README.md
 ```
 
-Use one Go module and one executable. Keep implementation details under `internal/`, except for the deliberately separate provider extension packages. Create packages and files only as their responsibilities are implemented. The layout is not intended to impose a file per operation or a package per small responsibility.
+Use one Go module and one executable. Keep implementation details under `internal/`, except for the deliberately separate provider extension packages and the root-level default configuration embedding file. Go's embed directive can only reference files within its package directory or subdirectories, so `defaults.go` belongs next to the tracked `config.default.toml` rather than duplicating or moving the defaults. Create packages and files only as their responsibilities are implemented. The layout is not intended to impose a file per operation or a package per small responsibility.
 
 ## Responsibilities and dependencies
 
@@ -64,7 +65,8 @@ Use one Go module and one executable. Keep implementation details under `interna
 | Package | Responsibility |
 | --- | --- |
 | `cmd/open-search-bridge` | Load configuration, initialize logging and persistence, construct and register adapters, assemble dependencies and manage the service lifecycle. |
-| `internal/config` | Load, merge and validate TOML configuration and credentials. |
+| Module root (`defaults.go`) | Embed the shipped default configuration and compare it byte for byte with the file supplied at startup. |
+| `internal/config` | Verify, load, merge and validate TOML configuration and credentials. |
 | `internal/logging` | Configure structured diagnostic logging. |
 | `internal/server` | HTTP transport, bridge authentication, incoming request validation and JSON responses. |
 | `internal/search` | Coordinate searches, selection strategies, quota policy, availability and sequential failover. |
@@ -95,7 +97,7 @@ The common configuration loader owns common settings and merging. Each enabled i
 
 ## Configuration and persistence
 
-Load the tracked `config.default.toml`, override individual settings from untracked `config.toml`, and load credentials from untracked `secrets.toml`. Validate effective configuration before starting the service; configuration is applied on restart. The packaged defaults and the example secrets file must never contain real credentials.
+Load the tracked `config.default.toml`, override individual settings from untracked `config.toml`, and load credentials from untracked `secrets.toml`. Validate effective configuration before starting the service; configuration is applied on restart. The packaged defaults and the example secrets file must never contain real credentials. Compile the exact tracked defaults from a clean checkout using `go:embed`. At configuration loading, require the installed default file to be a readable regular file (not a symbolic link), compare its bytes against the embedded version, and decode only the verified bytes. A missing or mismatched file aborts startup before overrides, credentials or persistence are initialized. No Git checkout or separate hash file is required at runtime, and no files are restored automatically. The check protects against local edits and mismatched versions; it is not a signature check or a substitute for building from trusted, unmodified source.
 
 Persist quota usage by provider instance name and monthly period in SQLite. The existing provider column stores that name, so distinct instances of the same adapter have independent counters without a schema change. An unseen period starts at zero; previous periods remain available for diagnostics. A selection must not exceed the configured limit when concurrent requests arrive. Check and reserve the available quota atomically using a conditional SQLite UPSERT: insert a new counter or increment the existing one only when below the configured limit. The store owns a connection pool initially limited to one connection, with WAL mode, foreign-key enforcement and a five-second busy timeout. Its constructor resolves relative database paths against the default configuration directory, initializes the database and migrates before returning an initialized store. No external provider call runs inside a database transaction. The coordinator serializes the availability/usage snapshot, selection and atomic reservation within one service process, using a consistent UTC quota-period timestamp for the snapshot and reservation. It releases that lock before calling provider APIs; the SQLite conditional UPSERT still prevents over-reservation across connections. The search core uses a per-provider monthly reset day (1–31, default 1) at midnight UTC. In shorter months the reset occurs on the last day. The period key is the UTC year and month in which the current quota cycle began. Each admitted attempt reserves one request after local request validation and before invoking the adapter; reservations are retained on errors, timeouts and cancellation after reservation. A database error stops the search rather than issuing an unaccounted external call.
 

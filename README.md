@@ -17,7 +17,7 @@ Open Search Bridge is designed to work with Open WebUI and other HTTP clients wi
 
 ## Build and run
 
-From the repository root, with the supported Go toolchain installed:
+From a clean checkout of the intended version, with the supported Go toolchain installed. The build embeds the tracked `config.default.toml`, so do not edit it before compiling:
 
 ~~~sh
 mkdir -p bin
@@ -131,6 +131,8 @@ Configuration is loaded from the following files:
 | `config.toml` | No | Administrator overrides of individual settings. |
 | `secrets.example.toml` | Yes | Placeholder credential example. |
 | `secrets.toml` | No | Bridge and provider credentials. |
+
+At startup, the installed `config.default.toml` must be a readable regular file whose bytes exactly match the defaults embedded in the executable at build time. A missing, modified or non-regular file (including a symbolic link) prevents startup before overrides, credentials or SQLite are loaded. Even whitespace or comment changes are rejected. Move local changes to `config.toml` and restore the matching shipped file; the service never restores or overwrites it automatically. Git is not needed at runtime. Builds must use unmodified defaults from the intended source version.
 
 The loader combines defaults and optional overrides by individual key. Nested tables merge recursively; arrays (including the explicit provider order) and scalar values replace their defaults. The separate secrets file is required. Unknown common settings, invalid values and missing credential tables are rejected during configuration loading. Enabled adapters validate their specific credential requirements during startup. Changes require a restart.
 

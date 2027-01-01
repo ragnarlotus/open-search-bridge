@@ -21,7 +21,7 @@
 - Keep the HTTP API, search coordination, configuration, persistence and provider adapters clearly separated. The core must not depend on specific provider implementations. Keep the provider contract and adapters in the top-level `providers/` directory and register the adapters explicitly in the executable's initialization point.
 - Validate configuration and incoming requests. Use request contexts, bounded HTTP operations and safe concurrent quota accounting. Cancelled or failed calls must follow the agreed failover and accounting behavior.
 - Verify provider API contracts, error semantics and costs against official documentation before implementing or changing an adapter. Do not guess missing behavior.
-- Never commit actual credentials or local database files. Keep the shipped default configuration tracked, preserve administrator overrides and exclude real configuration and secrets from Git. Do not log API keys or authorization headers.
+- Never commit actual credentials or local database files. Keep the shipped default configuration tracked, preserve administrator overrides and exclude real configuration and secrets from Git at any directory level. Build release executables from trusted, clean checkouts; `defaults.go` embeds the tracked default file and the configuration loader must reject changes to the installed default file before startup. Do not log API keys or authorization headers.
 
 ## Tests and Git workflow
 
