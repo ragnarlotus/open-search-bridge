@@ -135,22 +135,22 @@ func TestSearchCapsResultCountWithoutExtraRequests(t *testing.T) {
 
 func TestSearchEmptyAndMalformedResponses(t *testing.T) {
 	tests := []struct {
-		name    string
-		body    string
-		wantErr bool
+		name         string
+		body         string
+		wantCategory string
 	}{
-		{"empty results", "{\"success\":true,\"data\":{\"web\":[]}}", false},
-		{"unsuccessful envelope", "{\"success\":false,\"data\":{\"web\":[]},\"error\":\"sensitive-body-marker\"}", true},
-		{"missing success", "{\"data\":{\"web\":[]}}", true},
-		{"missing data", "{\"success\":true}", true},
-		{"null data", "{\"success\":true,\"data\":null}", true},
-		{"missing web", "{\"success\":true,\"data\":{\"news\":[]}}", true},
-		{"null web", "{\"success\":true,\"data\":{\"web\":null}}", true},
-		{"wrong web type", "{\"success\":true,\"data\":{\"web\":{}}}", true},
-		{"invalid JSON", "{\"success\":true,\"data\":", true},
-		{"trailing data", "{\"success\":true,\"data\":{\"web\":[]}}{}", true},
-		{"invalid URLs", "{\"success\":true,\"data\":{\"web\":[{\"url\":\"javascript:alert(1)\"},{\"url\":\"https://user:pass@example.com/\"},{\"url\":\"https://\"}]}}", true},
-		{"oversized body", strings.Repeat(" ", maxResponseBytes+1), true},
+		{"empty results", "{\"success\":true,\"data\":{\"web\":[]}}", ""},
+		{"unsuccessful envelope", "{\"success\":false,\"data\":{\"web\":[]},\"error\":\"sensitive-body-marker\"}", "invalid-response"},
+		{"missing success", "{\"data\":{\"web\":[]}}", "invalid-response"},
+		{"missing data", "{\"success\":true}", "invalid-response"},
+		{"null data", "{\"success\":true,\"data\":null}", "invalid-response"},
+		{"missing web", "{\"success\":true,\"data\":{\"news\":[]}}", "invalid-response"},
+		{"null web", "{\"success\":true,\"data\":{\"web\":null}}", "invalid-response"},
+		{"wrong web type", "{\"success\":true,\"data\":{\"web\":{}}}", "invalid-response"},
+		{"invalid JSON", "{\"success\":true,\"data\":", "invalid-response"},
+		{"trailing data", "{\"success\":true,\"data\":{\"web\":[]}}{}", "invalid-response"},
+		{"invalid URLs", "{\"success\":true,\"data\":{\"web\":[{\"url\":\"javascript:alert(1)\"},{\"url\":\"https://user:pass@example.com/\"},{\"url\":\"https://\"}]}}", "invalid-result-urls"},
+		{"oversized body", strings.Repeat(" ", maxResponseBytes+1), "response-too-large"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -158,9 +158,12 @@ func TestSearchEmptyAndMalformedResponses(t *testing.T) {
 				io.WriteString(w, tt.body)
 			})
 			results, err := client.Search(context.Background(), "query", 1)
-			if tt.wantErr {
+			if tt.wantCategory != "" {
 				if err == nil {
 					t.Fatalf("expected error; got %v", results)
+				}
+				if got := providers.ErrorCategory(err); got != tt.wantCategory {
+					t.Errorf("error category = %q; want %q", got, tt.wantCategory)
 				}
 				if strings.Contains(err.Error(), "sensitive-body-marker") {
 					t.Error("error leaked upstream response content")
@@ -237,8 +240,8 @@ func TestSearchInvalidInputDoesNotContactAPI(t *testing.T) {
 	if err := client.ValidateSearch(strings.Repeat("a", maxQueryLength), 1); err != nil {
 		t.Errorf("maximum length should be accepted: %v", err)
 	}
-	if err := client.ValidateSearch(strings.Repeat("a", maxQueryLength+1), 1); err == nil {
-		t.Error("expected request validation to reject excessive length")
+	if err := client.ValidateSearch(strings.Repeat("a", maxQueryLength+1), 1); !errors.Is(err, providers.ErrQueryTooLong) {
+		t.Errorf("expected query length validation error; got %v", err)
 	}
 	if _, err := client.Search(context.Background(), strings.Repeat("a", maxQueryLength+1), 1); err == nil {
 		t.Error("expected query length error")

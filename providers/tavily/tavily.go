@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -75,7 +76,7 @@ type searchResult struct {
 // ValidateSearch checks locally whether the adapter can handle a request.
 func (c *Client) ValidateSearch(query string, count int) error {
 	if strings.TrimSpace(query) == "" || count <= 0 {
-		return errors.New("tavily: query must not be blank and count must be positive")
+		return fmt.Errorf("tavily: %w", providers.ErrInvalidRequest)
 	}
 	return nil
 }
@@ -94,12 +95,12 @@ func (c *Client) Search(ctx context.Context, query string, count int) ([]provide
 		MaxResults:  limit,
 	})
 	if err != nil {
-		return nil, errors.New("tavily: failed to encode search request")
+		return nil, fmt.Errorf("tavily: %w", providers.ErrEncodeRequest)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return nil, errors.New("tavily: failed to construct search request")
+		return nil, fmt.Errorf("tavily: %w", providers.ErrConstructRequest)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	req.Header.Set("Content-Type", "application/json")
@@ -110,7 +111,7 @@ func (c *Client) Search(ctx context.Context, query string, count int) ([]provide
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("tavily: search request failed")
+		return nil, fmt.Errorf("tavily: %w", providers.ErrTransport)
 	}
 	defer resp.Body.Close()
 
@@ -123,15 +124,15 @@ func (c *Client) Search(ctx context.Context, query string, count int) ([]provide
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("tavily: failed to read search response")
+		return nil, fmt.Errorf("tavily: %w", providers.ErrResponseRead)
 	}
 	if len(body) > maxResponseBytes {
-		return nil, errors.New("tavily: search response exceeds size limit")
+		return nil, fmt.Errorf("tavily: %w", providers.ErrResponseTooLarge)
 	}
 
 	var response searchResponse
 	if err := json.Unmarshal(body, &response); err != nil || response.Results == nil {
-		return nil, errors.New("tavily: invalid search response")
+		return nil, fmt.Errorf("tavily: %w", providers.ErrInvalidResponse)
 	}
 
 	results := make([]providers.Result, 0, min(len(response.Results), limit))
@@ -150,7 +151,7 @@ func (c *Client) Search(ctx context.Context, query string, count int) ([]provide
 		}
 	}
 	if len(response.Results) > 0 && len(results) == 0 {
-		return nil, errors.New("tavily: search response contains no valid result URLs")
+		return nil, fmt.Errorf("tavily: %w", providers.ErrInvalidResultURLs)
 	}
 	return results, nil
 }

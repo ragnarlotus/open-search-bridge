@@ -121,18 +121,18 @@ func TestSearchCapsResultCountWithoutExtraRequests(t *testing.T) {
 
 func TestSearchEmptyAndMalformedResponses(t *testing.T) {
 	tests := []struct {
-		name    string
-		body    string
-		wantErr bool
+		name         string
+		body         string
+		wantCategory string
 	}{
-		{"empty results", `{"results":[]}`, false},
-		{"missing results", `{"query":"test"}`, true},
-		{"null results", `{"results":null}`, true},
-		{"wrong results type", `{"results":{}}`, true},
-		{"invalid JSON", `{"results":[`, true},
-		{"trailing data", `{"results":[]}{"results":[]}`, true},
-		{"invalid URLs", `{"results":[{"url":"javascript:alert(1)"},{"url":"https://user:pass@example.com/"},{"url":"https://"}]}`, true},
-		{"oversized body", strings.Repeat(" ", maxResponseBytes+1), true},
+		{"empty results", `{"results":[]}`, ""},
+		{"missing results", `{"query":"test"}`, "invalid-response"},
+		{"null results", `{"results":null}`, "invalid-response"},
+		{"wrong results type", `{"results":{}}`, "invalid-response"},
+		{"invalid JSON", `{"results":[`, "invalid-response"},
+		{"trailing data", `{"results":[]}{"results":[]}`, "invalid-response"},
+		{"invalid URLs", `{"results":[{"url":"javascript:alert(1)"},{"url":"https://user:pass@example.com/"},{"url":"https://"}]}`, "invalid-result-urls"},
+		{"oversized body", strings.Repeat(" ", maxResponseBytes+1), "response-too-large"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -140,9 +140,12 @@ func TestSearchEmptyAndMalformedResponses(t *testing.T) {
 				io.WriteString(w, tt.body)
 			})
 			results, err := client.Search(context.Background(), "query", 1)
-			if tt.wantErr {
+			if tt.wantCategory != "" {
 				if err == nil {
 					t.Fatalf("expected error; got %v", results)
+				}
+				if got := providers.ErrorCategory(err); got != tt.wantCategory {
+					t.Errorf("error category = %q; want %q", got, tt.wantCategory)
 				}
 				return
 			}

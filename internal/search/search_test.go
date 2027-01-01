@@ -610,3 +610,110 @@ func TestWeightedPrimarySequenceSurvivesIntermittentFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchDiagnosticLogsTrackAttemptsWithoutSensitiveData(t *testing.T) {
+	cfg := searchTestConfig()
+	cfg.Balancer.FailureThreshold = 1
+	settings := cfg.Providers["b"]
+	settings.MonthlyLimit = 1
+	cfg.Providers["b"] = settings
+
+	failing := true
+	s := makeSearchService(t, cfg, map[string]providers.Provider{
+		"a": providerFunc(func(ctx context.Context, query string, count int) ([]providers.Result, error) {
+			if failing {
+				return nil, fmt.Errorf("private-error-marker: %w", providers.ErrTransport)
+			}
+			return simulatedProvider{name: "a"}.Search(ctx, query, count)
+		}),
+		"b": providerFunc(func(context.Context, string, int) ([]providers.Result, error) {
+			return []providers.Result{{Link: "https://example.com/private-result-marker"}}, nil
+		}),
+	})
+	var logs bytes.Buffer
+	s.logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	now := s.now()
+	s.now = func() time.Time { return now }
+
+	if _, err := s.Search(context.Background(), "private-query-marker", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Search(context.Background(), "private-query-marker", 1); !errors.Is(err, ErrNoProviderAvailable) {
+		t.Fatalf("expected blocked/exhausted instances; got %v", err)
+	}
+	now = now.Add(60 * time.Second)
+	failing = false
+	expectSearch(t, s, "a")
+	expectSearch(t, s, "a")
+
+	output := logs.String()
+	for _, want := range []string{
+		"search_id=1", "search_id=2", "search_id=3", "search_id=4",
+		"search_id=1 provider=a category=transport", "search_id=1 provider=b attempt=2 results=1",
+		"attempt=1", "duration_ms=",
+		"provider temporarily blocked", "failure_threshold=1",
+		"provider monthly quota reached", "period=2026-12", "limit=1",
+		"reason=cooldown", "reason=quota-exhausted", "provider cooldown expired",
+		"reason=no-provider-available",
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("missing diagnostic %q: %s", want, output)
+		}
+	}
+	if strings.Count(output, "provider cooldown expired") != 1 {
+		t.Errorf("cooldown expiration should be logged once: %s", output)
+	}
+	if strings.Count(output, "provider monthly quota reached") != 1 {
+		t.Errorf("quota exhaustion should be logged once on reaching the limit: %s", output)
+	}
+	for _, marker := range []string{"private-error-marker", "private-query-marker", "private-result-marker"} {
+		if strings.Contains(output, marker) {
+			t.Errorf("diagnostic logs contain sensitive marker %q", marker)
+		}
+	}
+}
+
+func TestUnsupportedSearchLogsSafeReason(t *testing.T) {
+	reject := validatedProvider{
+		providerFunc: func(context.Context, string, int) ([]providers.Result, error) {
+			t.Error("unsupported request invoked adapter")
+			return nil, errors.New("unexpected invocation")
+		},
+		validate: func(string, int) error { return fmt.Errorf("private-marker: %w", providers.ErrQueryTooLong) },
+	}
+	s := makeSearchService(t, searchTestConfig(), map[string]providers.Provider{"a": reject, "b": reject})
+	var logs bytes.Buffer
+	s.logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	if _, err := s.Search(context.Background(), "query", 1); !errors.Is(err, ErrInvalidSearch) {
+		t.Fatalf("expected invalid search; got %v", err)
+	}
+	if output := logs.String(); !strings.Contains(output, "reason=query-too-long") || strings.Contains(output, "private-marker") {
+		t.Errorf("unexpected diagnostic: %s", output)
+	}
+}
+
+func TestQuotaStorageFailureLogsOperation(t *testing.T) {
+	s := makeSearchService(t, searchTestConfig(), map[string]providers.Provider{
+		"a": simulatedProvider{name: "a"},
+		"b": simulatedProvider{name: "b"},
+	})
+	var logs bytes.Buffer
+	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	if err := s.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Search(context.Background(), "query", 1); err == nil {
+		t.Fatal("expected closed quota store error")
+	}
+	if output := logs.String(); !strings.Contains(output, "level=ERROR") ||
+		!strings.Contains(output, "operation=read-usage") || !strings.Contains(output, "provider=a") ||
+		strings.Contains(output, "database is closed") {
+		t.Errorf("unexpected storage diagnostic: %s", output)
+	}
+
+	logs.Reset()
+	logQuotaError(context.Background(), s.logger, errors.New("private-storage-marker"), "reserve", "a", "2026-12")
+	if output := logs.String(); !strings.Contains(output, "operation=reserve") || strings.Contains(output, "private-storage-marker") {
+		t.Errorf("unexpected reservation diagnostic: %s", output)
+	}
+}

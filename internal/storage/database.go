@@ -4,13 +4,14 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 // Store owns the initialized SQLite connection pool.
@@ -108,4 +109,14 @@ func Open(ctx context.Context, configDir, path string) (*Store, error) {
 // Close releases the store's database connections.
 func (s *Store) Close() error {
 	return s.db.Close()
+}
+
+// SQLiteErrorCode exposes the numeric driver result code for diagnostics
+// without exposing the underlying error text or database contents.
+func SQLiteErrorCode(err error) (int, bool) {
+	var sqliteErr *sqlite.Error
+	if errors.As(err, &sqliteErr) && sqliteErr != nil {
+		return sqliteErr.Code(), true
+	}
+	return 0, false
 }
